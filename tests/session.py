@@ -1,0 +1,236 @@
+import concurrent.futures
+import ctypes
+import os
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from extract import run
+
+
+HEADER = struct.Struct("<4sBBHI")
+
+
+def command(binary, directory, env, *args):
+    try:
+        return subprocess.run([binary, *args], cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=8)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("session command timed out") from None
+
+
+def packet(endpoint, opcode, payload=b"", *, magic=b"DZAG", version=1, length=None):
+    header = HEADER.pack(magic, version, opcode, 0, len(payload) if length is None else length)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(4)
+        connection.connect(str(endpoint))
+        connection.sendall(header + payload)
+        try:
+            connection.shutdown(socket.SHUT_WR)
+            with connection.makefile("rb") as stream:
+                header = stream.read(HEADER.size)
+                if not header:
+                    return None
+                magic, version, response, flags, size = HEADER.unpack(header)
+                assert (magic, version, flags) == (b"DZAG", 1, 0) and size <= 4096
+                result = stream.read(size)
+                assert len(result) == size, "truncated agent reply"
+                return response, result
+        except ConnectionResetError:
+            return None
+
+
+def identity(endpoint):
+    opcode, payload = packet(endpoint, 1)
+    assert opcode == 0x81
+    version, reserved, count, pid = struct.unpack("<BBHI", payload)
+    assert (version, reserved) == (1, 0) and pid > 0
+    return count, pid
+
+
+def check_protocol(endpoint):
+    assert packet(endpoint, 1, magic=b"BAD!") is None, "accepted invalid magic"
+    assert packet(endpoint, 1, version=2) is None, "accepted an unsupported version"
+    assert packet(endpoint, 1, length=4097) is None, "accepted an oversized frame"
+    assert packet(endpoint, 2, b"abc", length=14) is None, "accepted a truncated frame"
+
+    too_long = struct.pack("<BBHIIH", 1, 0, 0, 10, 60, 1025) + bytes(1025)
+    assert packet(endpoint, 2, too_long)[0] == 0x8f, "accepted an oversized password"
+    assert packet(endpoint, 0x7f)[0] == 0x8f, "accepted an unknown opcode"
+
+    scope = b"absolute-expiry"
+    put = struct.pack("<BBHIIH", 1, 0, len(scope), 10, 1, 0) + scope
+    get = struct.pack("<BBH", 1, 0, len(scope)) + scope
+    assert packet(endpoint, 2, put) == (0x81, b"")
+    deadline = time.monotonic() + 1.4
+    observed = False
+    while time.monotonic() < deadline:
+        response, _ = packet(endpoint, 3, get)
+        if response == 0x83:
+            break
+        assert response == 0x82
+        observed = True
+        time.sleep(0.1)
+    else:
+        raise AssertionError("repeated GET extended the absolute expiry")
+    assert observed, "scoped entry was unavailable before its deadline"
+
+    scope = b"eviction"
+    put = struct.pack("<BBHIIH", 1, 0, len(scope), 10, 60, 0) + scope
+    get = struct.pack("<BBH", 1, 0, len(scope)) + scope
+    for index in range(9):
+        assert packet(endpoint, 2, put + bytes([index]))[0] == 0x8f, "accepted extra payload bytes"
+        scoped_put = struct.pack("<BBHIIH", 1, 0, len(scope) + 1, 10, 60, 0) + scope + bytes([index])
+        assert packet(endpoint, 2, scoped_put) == (0x81, b"")
+    assert identity(endpoint)[0] == 8, "vault exceeded its entry limit"
+    assert packet(endpoint, 4, get) == (0x81, b""), "eviction of a missing entry failed"
+    first = struct.pack("<BBH", 1, 0, len(scope) + 1) + scope
+    assert packet(endpoint, 3, first + b"\x00")[0] == 0x83, "oldest scope was not evicted"
+    assert packet(endpoint, 4, first + b"\x08") == (0x81, b"")
+    assert identity(endpoint)[0] == 7
+
+
+def main():
+    binary, fixtures = map(Path, sys.argv[1:])
+    binary = binary.resolve()
+    try:
+        password = (fixtures / "mock_password.txt").read_bytes().removesuffix(b"\r\n").removesuffix(b"\n")
+    except FileNotFoundError:
+        print("Skipped: local mock password fixture is missing")
+        return 77
+    if not (fixtures / "Test_clean.zed").is_file() or not (fixtures / "expected/test.txt").is_file():
+        print("Skipped: local archive or expected fixture is missing")
+        return 77
+
+    with tempfile.TemporaryDirectory(prefix="dezed-session-") as temp:
+        root = Path(temp)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(str(root / "probe"))
+            except PermissionError:
+                print("Skipped: Unix domain sockets are unavailable in this environment")
+                return 77
+
+        # Adopt detached children so the test can reap agents even in containers without an init reaper.
+        adopt = sys.platform.startswith("linux") and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+        archive = root / "test.zed"
+        shutil.copyfile(fixtures / "Test_clean.zed", archive)
+        expected = (fixtures / "expected/test.txt").read_bytes()
+        socket_dir = root / "dezed"
+        endpoint = socket_dir / "agent.sock"
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(root))
+        env.pop("DEZED_NO_SESSION", None)
+        wrong = b"[an incorrect test password]"
+        bracketed = b"[" + password + b"]"
+
+        def cli(*args):
+            return command(binary, root, env, *args)
+
+        def reap(pid):
+            if not adopt:
+                return
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                reaped, status = os.waitpid(pid, os.WNOHANG)
+                if reaped == pid:
+                    assert os.waitstatus_to_exitcode(status) == 0, "agent exited with an error"
+                    return
+                time.sleep(0.01)
+            raise AssertionError("session agent did not exit")
+
+        def stop():
+            pid = identity(endpoint)[1] if endpoint.is_socket() else None
+            assert cli("--lock").returncode == 0, "could not lock the session"
+            assert not endpoint.exists(), "locking left a listening endpoint"
+            if pid is not None:
+                reap(pid)
+
+        try:
+            assert b"Session: inactive" in cli("--session-status").stdout
+            assert not socket_dir.exists(), "status created a session directory"
+            code, _ = run([binary, archive], root, password + b"\n", env=env)
+            assert code == 0 and (root / "test.txt").read_bytes() == expected, "interactive extraction failed"
+            assert stat.S_IMODE(socket_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(endpoint.stat().st_mode) == 0o600
+            assert cli("--info", archive).returncode == 0, "info did not reuse the cached password"
+            report = cli("--session-status")
+            assert report.returncode == 0 and b"Session: active" in report.stdout and b"Entries: 1" in report.stdout
+            assert b"Remaining TTL:" in report.stdout and (not password or password not in report.stdout)
+            count, pid = identity(endpoint)
+            assert count == 1
+            if sys.platform.startswith("linux"):
+                linux_status = Path(f"/proc/{pid}/status").read_text().splitlines()
+                assert any(line.startswith("VmLck:") and int(line.split()[1]) > 0 for line in linux_status)
+                if os.geteuid() != 0:
+                    try:
+                        fd = os.open(f"/proc/{pid}/mem", os.O_RDONLY)
+                    except PermissionError:
+                        pass
+                    else:
+                        os.close(fd)
+                        raise AssertionError("the agent was dumpable by its user")
+
+            opted_out = dict(env, DEZED_NO_SESSION="1")
+            for flags, test_env in ((["--no-session"], env), ([], opted_out)):
+                code, report = run([binary, "--info", *flags, archive], root, wrong + b"\n", env=test_env)
+                assert code != 0 and b"incorrect password" in report, "session opt-out reused the cache"
+            assert cli("--info", archive).returncode == 0, "an opt-out changed the cache"
+
+            assert cli("--unlock", "-p", wrong).returncode == 0
+            report = cli("--info", archive)
+            assert report.returncode != 0 and b"incorrect password" in report.stderr
+            code, report = run([binary, "--info", archive], root, password + b"\n", env=env)
+            assert code == 0 and b"cached password did not unlock" in report, "stale password was not retried"
+            assert cli("--info", archive).returncode == 0, "stale password was not updated"
+            stop()
+            stop()
+
+            assert cli("-p", bracketed, "--info", archive).returncode == 0
+            assert cli("-p", wrong, "--session", "--info", archive).returncode != 0
+            assert cli("--session", "--no-session", "--info", archive).returncode != 0
+            assert not endpoint.exists(), "an explicit password started an agent without a successful opt-in"
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                def cache(_):
+                    result = cli("-p", bracketed, "-s", "--info", archive)
+                    assert result.returncode == 0 and not result.stderr, "concurrent cache update failed"
+                    return identity(endpoint)[1]
+
+                assert len(set(pool.map(cache, range(5)))) == 1, "multiple agents started concurrently"
+            assert identity(endpoint)[0] == 1 and cli("--info", archive).returncode == 0
+            check_protocol(endpoint)
+            stop()
+
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+                stale.bind(str(endpoint))
+                endpoint.chmod(0o600)
+            assert cli("--unlock", "-p", bracketed, "--ttl", "2s").returncode != 0
+            assert cli("--unlock", "-p", bracketed, "--ttl", "10s").returncode == 0
+            assert cli("--info", archive).returncode == 0, "unlocked session was not reusable"
+            time.sleep(10.1)
+            assert identity(endpoint)[0] == 0, "idle expiry did not clear the password"
+            assert cli("--info", archive).returncode != 0, "expired password was accepted"
+
+            pid = identity(endpoint)[1]
+            os.kill(pid, signal.SIGTERM)
+            reap(pid)
+            deadline = time.monotonic() + 2
+            while endpoint.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not endpoint.exists(), "SIGTERM left the agent socket behind"
+        finally:
+            stop()
+
+    print("Verified session reuse, opt-outs, stale recovery, protocol limits, expiry, and teardown")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

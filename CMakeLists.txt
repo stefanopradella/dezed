@@ -26,7 +26,7 @@ add_custom_command(
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/libzc_core.h"
     COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=1 "CC=${go_c_compiler}"
             "${GO_EXECUTABLE}" build ${go_build_options} -o "${core_archive}" .
-    DEPENDS "${core_source}/extract.go" "${core_source}/include/zc_core.h"
+    DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/include/zc_core.h"
             "${core_source}/go.mod" "${core_source}/go.sum"
     WORKING_DIRECTORY "${core_source}"
     VERBATIM
@@ -41,9 +41,15 @@ if(WIN32)
     target_link_libraries(zc_core INTERFACE ws2_32 winmm ntdll)
 endif()
 
-add_executable(dezed apps/zc_cli/main.cpp)
+add_executable(dezed apps/zc_cli/main.cpp apps/zc_cli/session.cpp)
 target_compile_features(dezed PRIVATE cxx_std_20)
-target_link_libraries(dezed PRIVATE zc_core)
+target_link_libraries(dezed PRIVATE zc_core Threads::Threads)
+if(WIN32)
+    target_sources(dezed PRIVATE apps/zc_cli/session_ipc_win.cpp)
+    target_link_libraries(dezed PRIVATE advapi32 user32)
+elseif(UNIX)
+    target_sources(dezed PRIVATE apps/zc_cli/session_ipc_unix.cpp)
+endif()
 if(MSVC)
     target_compile_options(dezed PRIVATE /W4)
 else()
@@ -67,6 +73,11 @@ if(BUILD_TESTING)
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/extract.py"
                         "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
             set_tests_properties(cli_extract PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+            add_test(NAME cli_session
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/session.py"
+                        "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+            set_tests_properties(cli_session PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+                ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
         endif()
     endif()
 endif()

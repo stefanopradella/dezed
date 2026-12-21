@@ -1,6 +1,6 @@
 # dezed
 
-`dezed` extracts a file from a PRIM’X `.zed` archive using the recipient’s password. The C++20 CLI calls a reusable `zc_core` library through a C API, leaving room for future ZoneCentral folder support.
+`dezed` extracts files from a PRIM’X `.zed` archive using the recipient’s password. The C++20 CLI calls a reusable `zc_core` library through a C API, leaving room for future ZoneCentral folder support.
 
 ## Build from scratch
 
@@ -48,27 +48,85 @@ From the repository root on Linux, run the command below with an archive named `
 ./build/dezed Test.zed
 ```
 
-Once `dezed` is on `PATH`, run the command from the destination directory.
+Once `dezed` is on `PATH`, give it the archive path and optionally choose a destination.
 
 ```sh
 dezed Test.zed
+dezed -o "exported files" Test.zed
+dezed --help
 ```
 
-Enter the archive password at the hidden terminal prompt, which accepts up to 1,024 UTF-8 bytes. Extraction writes the archive contents to the current directory by default. v0 supports one file at the archive root and requires a destination filesystem that supports hard links so it can publish the complete file without overwriting an existing entry.
+Extraction preserves the archive’s directory structure. The current directory is the default destination.
+
+| Short | Long | Effect |
+| --- | --- | --- |
+| `-i` | `--info` | Display archive properties. |
+| `-p PASSWORD` | `--password PASSWORD` | Supply the password for extraction or inspection. |
+| `-o DIR` | `--output DIR` | Select the extraction directory and create it if needed. |
+| `-r` | `--redact` | Hide the creator, timestamp, and recipient names in the info report. |
+| `-h` | `--help` | Show usage and exit. |
+
+### Password input
+
+Omit `--password` to reuse a session password or enter one at the hidden terminal prompt. Both input methods accept up to 1,024 UTF-8 bytes. Quote a command-line password so the shell passes it as one argument. One enclosing pair of square brackets is stripped, so use an extra pair when both outer brackets are part of the password.
+
+```sh
+dezed Test.zed --password '[example password]'
+dezed -i -p 'example password' Test.zed
+```
+
+Passwords passed as arguments can be visible in process listings and stored in shell history. [Linux process arguments](https://man7.org/linux/man-pages/man5/proc_pid_cmdline.5.html), [Bash history](https://www.gnu.org/software/bash/manual/bash.pdf#page=174)
+
+Existing directories can be reused. Extraction checks for conflicts with files and symlinks at archive paths before publishing files. The destination filesystem must support hard links. A disk error or a new conflict during publication can leave completed files and created directories in place.
+
+### Archive information
+
+`--info` displays a read-only report with the encryption mode, key size, creator, format version, local creation time, and access entries exposed by the archive reader. Local key-file availability is outside this report.
+
+```sh
+dezed --info Test.zed
+dezed -i -r Test.zed
+```
+
+### Session persistence
+
+After a successful interactive extraction or inspection, `dezed` caches the password in a per-user agent. Later commands can reuse it without a terminal. If a cached password fails, `dezed` prompts once when a terminal is available. Interactive operation still works when the agent is unavailable.
+
+| Option | Effect |
+| --- | --- |
+| `--unlock` | Prompt once and cache the password without opening an archive. Can also take `-p`. |
+| `--lock` | Wipe the cached passwords and stop the agent. |
+| `--session-status` | Show whether the agent is running, the entry count, and remaining TTL. |
+| `--no-session` | Bypass the agent for this archive command. `DEZED_NO_SESSION=1` has the same effect. |
+| `-s`, `--session` | Cache a `-p` password after successful extraction or inspection. |
+| `--ttl DURATION` | Set the idle timeout for new entries, from `10s` to `24h`. The default is `15m`. |
+
+An explicit `-p` password bypasses cache reads. Add `--session` to cache it after a successful operation. A cache hit refreshes the idle timeout without extending the eight-hour lifetime. An empty agent exits after one minute.
+
+The agent keeps the cache and its message buffer in locked memory. Linux uses a private Unix socket under `$XDG_RUNTIME_DIR/dezed`, or `/tmp/dezed-uid-<uid>` when that variable is unset. Windows uses a local named pipe restricted to the current user and requests exclusion of the vault from Windows Error Reporting. The agent requires its memory protections before accepting passwords. Processes running as the same user can access the cache. [Windows Error Reporting memory exclusion](https://learn.microsoft.com/en-us/windows/win32/api/werapi/nf-werapi-werregisterexcludedmemoryblock)
+
+```sh
+dezed --unlock --ttl 30m
+dezed --info Test.zed
+dezed --session-status
+dezed --lock
+```
 
 ## Core API
 
-Include `zc_core.h` and link `zc_core`. Call `zc_extract` with an archive path, UTF-8 password bytes and their length, and an existing destination directory. The return value is `ZC_OK` on success or an error code from the header.
+Include `zc_core.h` and link `zc_core`. Call `zc_extract` with an archive path, UTF-8 password bytes and their length, and a destination directory. The return value is `ZC_OK` on success or an error code from the header.
 
 ```c
 int status = zc_extract((zc_extract_request){archive, password, password_length, "."});
 ```
 
+`zc_info` returns the property report as a UTF-8 string. Release the returned string with `free()`.
+
 v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals are outside the v0 scope. The core links `go-fde/zed` v0.4.0 (BSD-3-Clause) for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
 
 ## Verify
 
-Run `ctest --test-dir build --output-on-failure`. On Unix, the extraction test uses Python 3.9+ and local test data. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
+Run `ctest --test-dir build --output-on-failure`. On Unix, the extraction and session tests use Python 3.9+ and local test data. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
 
 ## Clean-room implementation
 

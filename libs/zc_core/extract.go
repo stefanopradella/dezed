@@ -10,7 +10,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -19,81 +21,168 @@ import (
 
 //export zc_extract
 func zc_extract(request C.zc_extract_request) C.int {
-	if request.archive_path == nil || request.output_directory == nil ||
-		request.password_length > math.MaxInt || (request.password == nil && request.password_length != 0) {
+	if request.output_directory == nil {
 		return C.ZC_INVALID_ARGUMENT
 	}
-	archivePath := C.GoString(request.archive_path)
 	outputDirectory := C.GoString(request.output_directory)
-	if archivePath == "" || outputDirectory == "" {
+	if outputDirectory == "" {
 		return C.ZC_INVALID_ARGUMENT
 	}
-	// Borrow the caller's password buffer for the synchronous extraction call.
-	password := unsafe.String((*byte)(unsafe.Pointer(request.password)), int(request.password_length))
-	return extract(archivePath, password, outputDirectory)
-}
-
-func extract(archivePath, password, outputDirectory string) C.int {
-	archive, err := zed.OpenFile(archivePath, password)
-	if err != nil {
-		var pathError *os.PathError
-		switch {
-		case errors.Is(err, zed.ErrPassword):
-			return C.ZC_WRONG_PASSWORD
-		case errors.Is(err, zed.ErrUnsupported):
-			return C.ZC_UNSUPPORTED
-		case errors.As(err, &pathError):
-			return C.ZC_INPUT_ERROR
-		default:
-			return C.ZC_INVALID_ARCHIVE
-		}
+	archive, status := openArchive(request.archive_path, request.password, request.password_length)
+	if status != C.ZC_OK {
+		return status
 	}
 	defer archive.Close()
+	return extract(archive, outputDirectory)
+}
 
+func openArchive(archivePath, password *C.char, passwordLength C.size_t) (*zed.Archive, C.int) {
+	if archivePath == nil || passwordLength > math.MaxInt || (password == nil && passwordLength != 0) {
+		return nil, C.ZC_INVALID_ARGUMENT
+	}
+	name := C.GoString(archivePath)
+	if name == "" {
+		return nil, C.ZC_INVALID_ARGUMENT
+	}
+	// Borrow the caller's password buffer for the synchronous unlock.
+	archive, err := zed.OpenFile(name, unsafe.String((*byte)(unsafe.Pointer(password)), int(passwordLength)))
+	var pathError *os.PathError
+	switch {
+	case err == nil:
+		return archive, C.ZC_OK
+	case errors.Is(err, zed.ErrPassword):
+		return nil, C.ZC_WRONG_PASSWORD
+	case errors.Is(err, zed.ErrUnsupported):
+		return nil, C.ZC_UNSUPPORTED
+	case errors.As(err, &pathError):
+		return nil, C.ZC_INPUT_ERROR
+	default:
+		return nil, C.ZC_INVALID_ARCHIVE
+	}
+}
+
+func extract(archive *zed.Archive, outputDirectory string) C.int {
 	entries := archive.Entries()
-	if len(entries) != 1 || entries[0].Dir {
-		return C.ZC_UNSUPPORTED
+	var directories []string
+	for _, entry := range entries {
+		name := entry.Name
+		if name == "." || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\:\x00") ||
+			(filepath.Separator == '\\' && strings.TrimRight(name, ". ") != name) {
+			return C.ZC_INVALID_ARCHIVE
+		}
+		if entry.Dir {
+			directories = append(directories, entry.Path)
+		}
 	}
-	name := entries[0].Path
-	if name == "." || !filepath.IsLocal(name) || filepath.Base(name) != name || strings.ContainsAny(name, "/\\:\x00") {
-		return C.ZC_INVALID_ARCHIVE
+	if err := os.MkdirAll(outputDirectory, 0700); err != nil {
+		return C.ZC_OUTPUT_ERROR
 	}
-	contents, err := archive.Open(&entries[0])
-	if err != nil {
-		return C.ZC_INVALID_ARCHIVE
-	}
-	defer contents.Close()
-
 	directory, err := os.OpenRoot(outputDirectory)
 	if err != nil {
 		return C.ZC_OUTPUT_ERROR
 	}
 	defer directory.Close()
 
-	temporaryName := ".dezed-" + rand.Text()
+	if status := prepareDestination(directory, entries, directories); status != C.ZC_OK {
+		return status
+	}
+	temporary := make([]string, len(entries))
+	defer func() {
+		for _, name := range temporary {
+			if name != "" {
+				directory.Remove(name)
+			}
+		}
+	}()
+
+	// Stage all payloads before exposing any archive file at its final name.
+	for i := range entries {
+		if entries[i].Dir {
+			continue
+		}
+		var status C.int
+		temporary[i], status = stageFile(directory, archive, &entries[i])
+		if status != C.ZC_OK {
+			return status
+		}
+	}
+	for i, name := range temporary {
+		if name == "" {
+			continue
+		}
+		// Link publishes a completed file atomically and refuses replacement.
+		err := directory.Link(name, entries[i].Path)
+		if errors.Is(err, os.ErrExist) {
+			return C.ZC_OUTPUT_EXISTS
+		}
+		if err != nil {
+			return C.ZC_OUTPUT_ERROR
+		}
+	}
+	return C.ZC_OK
+}
+
+func prepareDestination(directory *os.Root, entries []zed.Entry, directories []string) C.int {
+	// Check parents before their descendants, regardless of catalog order.
+	slices.Sort(directories)
+	missing := directories[:0]
+	for _, name := range directories {
+		info, err := directory.Lstat(name)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			missing = append(missing, name)
+		case err != nil:
+			return C.ZC_OUTPUT_ERROR
+		case !info.IsDir():
+			return C.ZC_OUTPUT_EXISTS
+		}
+	}
+	for _, entry := range entries {
+		if entry.Dir {
+			continue
+		}
+		_, err := directory.Lstat(entry.Path)
+		if err == nil {
+			return C.ZC_OUTPUT_EXISTS
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return C.ZC_OUTPUT_ERROR
+		}
+	}
+	for _, name := range missing {
+		err := directory.Mkdir(name, 0700)
+		if errors.Is(err, os.ErrExist) {
+			return C.ZC_OUTPUT_EXISTS
+		}
+		if err != nil {
+			return C.ZC_OUTPUT_ERROR
+		}
+	}
+	return C.ZC_OK
+}
+
+func stageFile(directory *os.Root, archive *zed.Archive, entry *zed.Entry) (string, C.int) {
+	contents, err := archive.Open(entry)
+	if err != nil {
+		return "", C.ZC_INVALID_ARCHIVE
+	}
+	defer contents.Close()
+
+	temporaryName := path.Join(path.Dir(entry.Path), ".dezed-"+rand.Text())
 	output, err := directory.OpenFile(temporaryName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return C.ZC_OUTPUT_ERROR
+		return "", C.ZC_OUTPUT_ERROR
 	}
-	defer directory.Remove(temporaryName)
 
 	_, readWriteError := io.Copy(output, contents)
 	closeError := output.Close()
 	if readWriteError != nil {
-		return C.ZC_EXTRACTION_ERROR
+		return temporaryName, C.ZC_EXTRACTION_ERROR
 	}
 	if closeError != nil {
-		return C.ZC_OUTPUT_ERROR
+		return temporaryName, C.ZC_OUTPUT_ERROR
 	}
-	// Publish the completed file atomically and leave any existing name in place.
-	err = directory.Link(temporaryName, name)
-	if errors.Is(err, os.ErrExist) {
-		return C.ZC_OUTPUT_EXISTS
-	}
-	if err != nil {
-		return C.ZC_OUTPUT_ERROR
-	}
-	return C.ZC_OK
+	return temporaryName, C.ZC_OK
 }
 
 func main() {}
