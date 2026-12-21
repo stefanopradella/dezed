@@ -1,0 +1,15 @@
+/build/
+/dec/
+/fixtures/
+/local_only/
+/resources/
+/.obsidian/
+/tmp/
+/test.txt
+/zedle.exe
+/*.zed
+/*.exe
+PROJECT_BRIEF.md
+*.zaf
+*.p12
+*.pfx

@@ -1,0 +1,7 @@
+module dezed/zc_core
+
+go 1.27.1
+
+require github.com/go-fde/zed v0.4.0
+
+require github.com/go-filesystems/cfb v0.2.0 // indirect

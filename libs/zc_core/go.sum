@@ -1,0 +1,8 @@
+github.com/go-fde/zed v0.4.0 h1:NbJU/XxJ1JcsUDxQ++AtEbpBWAg2BOBidPdx2egwFlE=
+github.com/go-fde/zed v0.4.0/go.mod h1:gC950N8aBPlxYEELTV5I7J8+fKls7nBpZtqi09bvqaU=
+github.com/go-filesystems/cfb v0.2.0 h1:yqSxoWWPwQpRCcQ+VrE/ojSPAyWMKZ+QnIZ8GRArEZ8=
+github.com/go-filesystems/cfb v0.2.0/go.mod h1:Y9evBNtTq4DpSRrIaZTdsfcCmJLNCm2UdKjx3Xbl40c=
+golang.org/x/image v0.48.0 h1:1AvuPcuoOTJpA7s4VZ5umrb90T3So0rkB/bSGmxkxik=
+golang.org/x/image v0.48.0/go.mod h1:mmtg64iqJKGqEgy+r13dfybl85tmxUd2lMnmaiSdWYY=
+golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=
+golang.org/x/text v0.44.0/go.mod h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=
