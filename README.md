@@ -1,6 +1,6 @@
 # dezed
 
-`dezed` extracts files from a PRIM’X `.zed` archive using a recipient password or a password-protected ZAF access file. The C++20 CLI calls a reusable `zc_core` library through a C API, leaving room for future ZoneCentral folder support.
+`dezed` extracts files from a PRIM’X `.zed` archive using a recipient password or a password-protected ZAF access file. It also inspects ZoneCentral folder metadata and provides a trial zone exporter using a ZAF identity. The C++20 CLI calls the reusable `zc_core` library through a C API.
 
 ## Build from scratch
 
@@ -50,20 +50,34 @@ From the repository root on Linux, run the command below with an archive named `
 ./build/dezed Test.zed
 ```
 
-Once `dezed` is on `PATH`, give it the archive path and optionally choose a destination.
+Once `dezed` is on `PATH`, pass the archive path with `--source` or as a positional argument. Use `--output` to choose a destination.
 
 ```sh
 dezed Test.zed
-dezed -o "exported files" Test.zed
+dezed --source Test.zed --output "exported files"
 dezed --help
 ```
 
 Extraction preserves the archive’s directory structure. The current directory is the default destination.
 
+A directory passed to `--source` can be inspected with `--info`. The reader supports a `.zcctl` version `0100`, structure version 1, with AES-256 CBC-CTS-3. `--redact` hides identifying details. Include `--zaf` to check whether the access file's public key matches a zone recipient. Both operations use public metadata and require no password.
+
+```sh
+dezed --source /path/to/zone --info --redact
+dezed --source /path/to/zone --info --redact --zaf Test.zaf
+```
+
+Zone export requires a valid control seal and supports encrypted chunks that contain at least one AES block. The exporter reports an unsupported short chunk before creating output. [ZoneCentral format notes](docs/zonecentral-file-format.md)
+
+```sh
+dezed --source /path/to/zone --zaf Test.zaf --no-session --output /path/to/export
+```
+
 | Short | Long | Effect |
 | --- | --- | --- |
-| `-i` | `--info` | Display archive properties. |
-| `-k FILE` | `--keyfile FILE`, `--zaf FILE` | Unlock through the specified ZAF access file. |
+| | `--source PATH` | Select the archive or zone directory. |
+| `-i` | `--info` | Display archive properties or inspect zone metadata. |
+| `-k FILE` | `--keyfile FILE`, `--zaf FILE` | Use a ZAF access file for archive or zone unlock and recipient matching. |
 | | `--zaf-info FILE` | Display ZAF access-file properties without prompting. |
 | `-p PASSWORD` | `--password PASSWORD` | Supply the password for extraction or inspection. |
 | `-o DIR` | `--output DIR` | Select the extraction directory and create it if needed. |
@@ -97,7 +111,7 @@ dezed -i -r Test.zed
 Use `--zaf` with an explicit file path. `dezed` checks that its public key belongs to an archive recipient before prompting for the ZAF password. The same option works with `--info`. To inspect the key file itself, use `--zaf-info FILE` or `--info --zaf FILE` without an archive.
 
 ```sh
-dezed --zaf Test.zaf --no-session --output extracted Test.zed
+dezed --source Test.zed --zaf Test.zaf --no-session --output extracted
 dezed --zaf-info Test.zaf --redact
 ```
 
@@ -137,15 +151,15 @@ Include `zc_core.h` and link `zc_core`. Call `zc_extract` with an archive path, 
 int status = zc_extract((zc_extract_request){archive, password, password_length, "."});
 ```
 
-`zc_info` returns the property report as a UTF-8 string. Release the returned string with `free()`.
+`zc_info` returns the property report as a UTF-8 string. For a supported zone directory it reports public control metadata without a password. Release the returned string with `free()`.
 
-Call `zc_zaf_prepare` to obtain the key-file scope and check an optional archive match before requesting a password. Pass the ZAF path and its password in `zc_zaf_request` to `zc_extract_with_zaf` or `zc_info_with_zaf`. The optional scope binds a later call to the same ZAF identity. `zc_zaf_verify` checks a password for session setup and `zc_zaf_info` reads key-file metadata.
+Call `zc_zaf_prepare` to obtain the key-file scope and check an optional archive or zone match. Pass the ZAF path and its password in `zc_zaf_request` to `zc_extract_with_zaf`. The optional scope binds extraction to the same ZAF identity. For zones, `zc_info_with_zaf` checks the public recipient and reports control metadata. `zc_zaf_verify` checks a password for session setup and `zc_zaf_info` reads key-file metadata.
 
 v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals are outside the v0 scope. The core links a local fork of `go-fde/zed` (BSD-3-Clause) for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
 
 ## Verify
 
-Run `ctest --test-dir build --output-on-failure`. On Unix, the extraction and session tests use Python 3.9+ and local test data. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
+Run `go -C libs/zc_core test ./...` for the zone parser and export tests and `ctest --test-dir build --output-on-failure` for the CLI tests. On Unix, the extraction and session tests use Python 3.9+ and local test data. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
 
 ## Clean-room implementation
 

@@ -77,7 +77,7 @@ def check_nested_files(binary, archive, directory, password, wrong_password):
     assert code != 0 and b"incorrect password" in output, "wrong password was accepted for nested extraction"
     assert not destination.parent.exists(), "wrong password created the output directory"
 
-    code, _ = run([binary, "--output", destination, archive], directory, password)
+    code, _ = run([binary, "--output", destination, "--source", archive], directory, password)
     assert code == 0, "could not extract the nested fixture to a new output directory"
     check_files(destination, Path("Folder1/Folder2"))
     assert list(directory.iterdir()) == [destination.parent], "nested files escaped the selected directory"
@@ -155,9 +155,104 @@ def check_password_options(binary, archive, directory, password, wrong_password,
 
     for flag in ("-h", "--help"):
         result = run_without_terminal([binary, flag], directory)
-        options = (b"-i, --info", b"-k, --keyfile", b"--zaf-info", b"-p, --password", b"-o, --output",
-                   b"-r, --redact", b"-h, --help")
+        options = (b"-i, --info", b"-k, --keyfile", b"--zaf-info", b"--source PATH", b"-p, --password",
+                   b"-o, --output", b"-r, --redact", b"-h, --help")
         assert result.returncode == 0 and all(option in result.stdout for option in options), "help is incomplete"
+
+
+def check_source_option(binary, archive, directory, password, expected, fixtures):
+    source = directory / "source file.zed"
+    shutil.copyfile(archive, source)
+    destination = directory / "named source output"
+    result = run_without_terminal([binary, "--source", source.name, "--output", destination,
+                                   "-p", b"[" + password + b"]"], directory)
+    assert result.returncode == 0 and not result.stderr, "named source extraction failed"
+    assert (destination / "test.txt").read_bytes() == expected, "named source extracted wrong bytes"
+
+    result = run_without_terminal([binary, f"--source={source.name}", "--info", "--redact",
+                                   "-p", b"[" + password + b"]"], directory)
+    assert result.returncode == 0 and b"[redacted] (password)" in result.stdout, "named source inspection failed"
+
+    for options in (["--source"], ["--source="], ["--source", source, "--source", archive],
+                    ["--source", source, archive], [archive, "--source", source], ["--unlock", "--source", source]):
+        result = run_without_terminal([binary, *options], directory)
+        assert result.returncode != 0 and b"Usage:" in result.stderr, "invalid source options were accepted"
+
+    result = run_without_terminal([binary, "--source", "missing.zed"], directory)
+    assert result.returncode != 0 and b"could not access the source path" in result.stderr, "missing source accepted"
+
+    zone = directory / "zone source"
+    zone.mkdir()
+    control = zone / ".zcctl"
+    destination = directory / "zone output"
+    command = [binary, "--source", zone, "--output", destination, "--zaf", directory / "unused.zaf"]
+
+    def check_directory_error(diagnostic, args=command):
+        result = run_without_terminal(args, directory)
+        assert result.returncode != 0 and diagnostic in result.stderr, "directory source reported the wrong error"
+        assert b"password" not in result.stderr.lower(), "directory source attempted to unlock"
+        assert not result.stdout and not destination.exists(), "directory source produced output"
+
+    check_directory_error(b"no .zcctl")
+    control.mkdir()
+    check_directory_error(b"must be a regular file")
+    control.rmdir()
+    control.symlink_to(source)
+    check_directory_error(b"must be a regular file")
+    control.unlink()
+    control.write_bytes(b"test control file")
+    check_directory_error(b"invalid or damaged zone control file", [binary, "--source", zone, "--info", "--redact"])
+
+    fixture = fixtures / "ex1" / "enc" / ".zcctl"
+    if not fixture.is_file():
+        fixture = fixtures / "ex1" / ".zcctl"
+    if fixture.is_file():
+        shutil.copyfile(fixture, control)
+        result = run_without_terminal([binary, "--source", zone, "--info", "--redact"], directory)
+        assert result.returncode == 0 and not result.stderr, "fixture zone inspection failed"
+        assert b"metadata (unauthenticated)" in result.stdout, "zone authentication was implied"
+        assert b"AES-CBC-CTS-3 - 256 bits" in result.stdout, "incorrect zone cipher"
+        assert result.stdout.count(b"[redacted] (ZAF reference)") == 2, "incorrect zone access entries"
+        assert all(field + b": [redacted]" in result.stdout for field in (b"Label", b"Drive", b"Path"))
+        check_directory_error(b"could not read or unlock the ZAF key file")
+        result = run_without_terminal([binary, "--source", zone, "--output", destination], directory)
+        assert result.returncode != 0 and b"use --zaf FILE" in result.stderr
+        assert not destination.exists(), "zone source created an output directory without authentication"
+
+
+def check_disposable_zone(binary, fixtures, directory, password):
+    fixture = fixtures / "ex2"
+    reference = fixture / "plaintext"
+    control = fixture / ".zcctl"
+    if not reference.is_dir() or not control.is_file():
+        return
+
+    identities = list(fixture.glob("*.zaf"))
+    assert len(identities) == 1, "disposable zone needs one ZAF fixture"
+    files = sorted(reference.glob("*.txt"))
+    short = [file for file in files if 0 < file.stat().st_size < 16]
+    assert len(files) == 4 and len(short) == 1, "unexpected disposable zone references"
+
+    source = directory / "disposable zone"
+    output = directory / "disposable output"
+    source.mkdir()
+    shutil.copyfile(control, source / control.name)
+    for file in files:
+        shutil.copyfile(fixture / file.name, source / file.name)
+    command = [binary, "--source", source, "--output", output, "--zaf", identities[0], "--no-session"]
+
+    code, diagnostic = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
+    assert code != 0 and b"encrypted chunk shorter than one AES block" in diagnostic
+    assert not output.exists(), "unsupported file left a partial zone export"
+
+    (source / short[0].name).unlink()
+    code, _ = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
+    assert code == 0, "disposable zone export failed"
+    expected = {file.name for file in files if file not in short}
+    assert {file.name for file in output.iterdir()} == expected, "unexpected disposable export files"
+    for name in expected:
+        assert (output / name).read_bytes() == (reference / name).read_bytes(), "zone plaintext differs"
+    print("Verified disposable zone authentication, byte-for-byte export, and short-file rejection")
 
 
 def main():
@@ -221,6 +316,10 @@ def main():
 
         check_password_options(binary, archive, directory, password, wrong_password, expected)
         print("Verified CLI passwords, short aliases, and usage help")
+
+        check_source_option(binary, archive, directory, password, expected, fixtures)
+        print("Verified --source extraction, inspection, and directory validation")
+        check_disposable_zone(binary, fixtures, directory, password)
 
         multiple = fixtures / "Test_multiple_files.zed"
         if multiple.is_file():

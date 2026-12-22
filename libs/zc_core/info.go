@@ -18,6 +18,14 @@ func zc_info(request C.zc_info_request, report **C.char) C.int {
 		return C.ZC_INVALID_ARGUMENT
 	}
 	*report = nil
+	if name := C.GoString(request.archive_path); isZoneSource(name) {
+		control, err := readZoneControl(name)
+		if err != nil {
+			return archiveError(err)
+		}
+		*report = C.CString(formatZoneInfo(control, request.redact != 0))
+		return C.ZC_OK
+	}
 	archive, status := openArchive(request.archive_path, request.password, request.password_length)
 	if status != C.ZC_OK {
 		return status

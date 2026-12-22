@@ -45,8 +45,15 @@ func zafScope(info zed.ZAFInfo) [sha256.Size]byte {
 	return sha256.Sum256(data)
 }
 
-func matchZAF(archivePath string, public *rsa.PublicKey) C.int {
-	info, err := zed.InspectFile(archivePath)
+func matchZAF(source string, public *rsa.PublicKey) C.int {
+	if isZoneSource(source) {
+		control, err := readZoneControl(source)
+		if err != nil {
+			return archiveError(err)
+		}
+		return archiveError(control.matchZAF(public))
+	}
+	info, err := zed.InspectFile(source)
 	if err != nil {
 		return archiveError(err)
 	}
@@ -78,7 +85,7 @@ func zc_zaf_prepare(request C.zc_zaf_request, scope *C.uchar) C.int {
 	return C.ZC_OK
 }
 
-func unlockZAF(request C.zc_zaf_request) (*rsa.PrivateKey, C.int) {
+func unlockZAF(request C.zc_zaf_request, zone *zoneControl) (*rsa.PrivateKey, C.int) {
 	password, valid := borrowedPassword(request.password, request.password_length)
 	if !valid {
 		return nil, C.ZC_INVALID_ARGUMENT
@@ -93,7 +100,12 @@ func unlockZAF(request C.zc_zaf_request) (*rsa.PrivateKey, C.int) {
 		if !bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(request.scope)), C.ZC_ZAF_SCOPE_SIZE), identity[:]) {
 			return nil, C.ZC_INVALID_KEYFILE
 		}
-	} else if request.archive_path != nil {
+	}
+	if zone != nil {
+		if err := zone.matchZAF(info.PublicKey); err != nil {
+			return nil, archiveError(err)
+		}
+	} else if request.scope == nil && request.archive_path != nil {
 		if status := matchZAF(C.GoString(request.archive_path), info.PublicKey); status != C.ZC_OK {
 			return nil, status
 		}
@@ -132,7 +144,7 @@ func openZAFArchive(request C.zc_zaf_request) (*zed.Archive, C.int) {
 	if request.archive_path == nil || *request.archive_path == 0 {
 		return nil, C.ZC_INVALID_ARGUMENT
 	}
-	key, status := unlockZAF(request)
+	key, status := unlockZAF(request, nil)
 	if status != C.ZC_OK {
 		return nil, status
 	}
@@ -141,10 +153,54 @@ func openZAFArchive(request C.zc_zaf_request) (*zed.Archive, C.int) {
 	return archive, archiveError(err)
 }
 
+func inspectZoneWithZAF(path string, zafPath *C.char) (zoneControl, C.int) {
+	control, err := readZoneControl(path)
+	if err != nil {
+		return zoneControl{}, archiveError(err)
+	}
+	keyFile, status := loadZAF(zafPath)
+	if status != C.ZC_OK {
+		return zoneControl{}, status
+	}
+	return control, archiveError(control.matchZAF(keyFile.Info().PublicKey))
+}
+
+func extractZoneWithZAF(request C.zc_zaf_request, path, destination string) C.int {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return C.ZC_INPUT_ERROR
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return C.ZC_INPUT_ERROR
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return C.ZC_INPUT_ERROR
+	}
+	control, err := readZoneControlAt(root)
+	if err != nil {
+		return archiveError(err)
+	}
+	key, status := unlockZAF(request, &control)
+	if status != C.ZC_OK {
+		return status
+	}
+	block, status := authenticateZone(control, key)
+	clearPrivateKey(key)
+	if status != C.ZC_OK {
+		return status
+	}
+	return exportZone(root, control, block, destination)
+}
+
 //export zc_extract_with_zaf
 func zc_extract_with_zaf(request C.zc_zaf_request) C.int {
 	if request.output_directory == nil || *request.output_directory == 0 {
 		return C.ZC_INVALID_ARGUMENT
+	}
+	if name := C.GoString(request.archive_path); isZoneSource(name) {
+		return extractZoneWithZAF(request, name, C.GoString(request.output_directory))
 	}
 	archive, status := openZAFArchive(request)
 	if status != C.ZC_OK {
@@ -160,6 +216,14 @@ func zc_info_with_zaf(request C.zc_zaf_request, redact C.int, report **C.char) C
 		return C.ZC_INVALID_ARGUMENT
 	}
 	*report = nil
+	if name := C.GoString(request.archive_path); isZoneSource(name) {
+		control, status := inspectZoneWithZAF(name, request.zaf_path)
+		if status != C.ZC_OK {
+			return status
+		}
+		*report = C.CString(formatZoneInfo(control, redact != 0))
+		return C.ZC_OK
+	}
 	archive, status := openZAFArchive(request)
 	if status != C.ZC_OK {
 		return status
@@ -171,7 +235,7 @@ func zc_info_with_zaf(request C.zc_zaf_request, redact C.int, report **C.char) C
 
 //export zc_zaf_verify
 func zc_zaf_verify(request C.zc_zaf_request) C.int {
-	key, status := unlockZAF(request)
+	key, status := unlockZAF(request, nil)
 	if key != nil {
 		clearPrivateKey(key)
 	}

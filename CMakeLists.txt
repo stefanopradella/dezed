@@ -30,7 +30,9 @@ add_custom_command(
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/libzc_core.h"
     COMMAND "${CMAKE_COMMAND}" -E env GOWORK=off CGO_ENABLED=1 "CC=${go_c_compiler}"
             "${GO_EXECUTABLE}" build ${go_build_options} -o "${core_archive}" .
-    DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go" "${core_source}/include/zc_core.h"
+    DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go"
+            "${core_source}/zone.go" "${core_source}/zone_extract.go" "${core_source}/include/zc_core.h"
+            "${core_source}/zone_read_unix.go" "${core_source}/zone_read_other.go"
             "${core_source}/go.mod" "${core_source}/go.sum"
             "${zed_fork_source}/go.mod" ${zed_fork_files}
     WORKING_DIRECTORY "${core_source}"

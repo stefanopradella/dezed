@@ -45,6 +45,9 @@ func openArchive(archivePath, password *C.char, passwordLength C.size_t) (*zed.A
 	if name == "" {
 		return nil, C.ZC_INVALID_ARGUMENT
 	}
+	if isZoneSource(name) {
+		return nil, C.ZC_UNSUPPORTED
+	}
 	archive, err := zed.OpenFile(name, secret)
 	return archive, archiveError(err)
 }
@@ -76,15 +79,9 @@ func archiveError(err error) C.int {
 
 func extract(archive *zed.Archive, outputDirectory string) C.int {
 	entries := archive.Entries()
-	var directories []string
 	for _, entry := range entries {
-		name := entry.Name
-		if name == "." || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\:\x00") ||
-			(filepath.Separator == '\\' && strings.TrimRight(name, ". ") != name) {
+		if !validOutputName(entry.Name) {
 			return C.ZC_INVALID_ARCHIVE
-		}
-		if entry.Dir {
-			directories = append(directories, entry.Path)
 		}
 	}
 	if err := os.MkdirAll(outputDirectory, 0700); err != nil {
@@ -95,8 +92,29 @@ func extract(archive *zed.Archive, outputDirectory string) C.int {
 		return C.ZC_OUTPUT_ERROR
 	}
 	defer directory.Close()
+	return publishEntries(directory, entries, func(i int) (string, C.int) {
+		entry := &entries[i]
+		contents, err := archive.Open(entry)
+		if err != nil {
+			return "", C.ZC_INVALID_ARCHIVE
+		}
+		defer contents.Close()
+		return stageFile(directory, entry.Path, func(output *os.File) C.int {
+			if _, err := io.Copy(output, contents); err != nil {
+				return C.ZC_EXTRACTION_ERROR
+			}
+			return C.ZC_OK
+		})
+	})
+}
 
-	if status := prepareDestination(directory, entries, directories); status != C.ZC_OK {
+func validOutputName(name string) bool {
+	return name != "." && filepath.IsLocal(name) && !strings.ContainsAny(name, "/\\:\x00") &&
+		(filepath.Separator != '\\' || strings.TrimRight(name, ". ") == name)
+}
+
+func publishEntries(directory *os.Root, entries []zed.Entry, stage func(int) (string, C.int)) C.int {
+	if status := prepareDestination(directory, entries); status != C.ZC_OK {
 		return status
 	}
 	temporary := make([]string, len(entries))
@@ -108,13 +126,13 @@ func extract(archive *zed.Archive, outputDirectory string) C.int {
 		}
 	}()
 
-	// Stage all payloads before exposing any archive file at its final name.
+	// Stage all payloads before exposing any file at its final name.
 	for i := range entries {
 		if entries[i].Dir {
 			continue
 		}
 		var status C.int
-		temporary[i], status = stageFile(directory, archive, &entries[i])
+		temporary[i], status = stage(i)
 		if status != C.ZC_OK {
 			return status
 		}
@@ -135,7 +153,13 @@ func extract(archive *zed.Archive, outputDirectory string) C.int {
 	return C.ZC_OK
 }
 
-func prepareDestination(directory *os.Root, entries []zed.Entry, directories []string) C.int {
+func prepareDestination(directory *os.Root, entries []zed.Entry) C.int {
+	var directories []string
+	for _, entry := range entries {
+		if entry.Dir {
+			directories = append(directories, entry.Path)
+		}
+	}
 	// Check parents before their descendants, regardless of catalog order.
 	slices.Sort(directories)
 	missing := directories[:0]
@@ -174,23 +198,17 @@ func prepareDestination(directory *os.Root, entries []zed.Entry, directories []s
 	return C.ZC_OK
 }
 
-func stageFile(directory *os.Root, archive *zed.Archive, entry *zed.Entry) (string, C.int) {
-	contents, err := archive.Open(entry)
-	if err != nil {
-		return "", C.ZC_INVALID_ARCHIVE
-	}
-	defer contents.Close()
-
-	temporaryName := path.Join(path.Dir(entry.Path), ".dezed-"+rand.Text())
+func stageFile(directory *os.Root, name string, write func(*os.File) C.int) (string, C.int) {
+	temporaryName := path.Join(path.Dir(name), ".dezed-"+rand.Text())
 	output, err := directory.OpenFile(temporaryName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", C.ZC_OUTPUT_ERROR
 	}
 
-	_, readWriteError := io.Copy(output, contents)
+	status := write(output)
 	closeError := output.Close()
-	if readWriteError != nil {
-		return temporaryName, C.ZC_EXTRACTION_ERROR
+	if status != C.ZC_OK {
+		return temporaryName, status
 	}
 	if closeError != nil {
 		return temporaryName, C.ZC_OUTPUT_ERROR

@@ -19,6 +19,9 @@ enum {
     ZC_EXTRACTION_ERROR,
     ZC_INVALID_KEYFILE,
     ZC_NO_MATCHING_ACCESS,
+    ZC_ZONE_AUTHENTICATION_ERROR,
+    ZC_ZONE_OUTPUT_OVERLAP,
+    ZC_ZONE_SHORT_CHUNK,
 };
 
 typedef struct {
@@ -42,10 +45,11 @@ typedef struct {
     int redact;
 } zc_info_request;
 
-/* Read archive properties with the recipient's password. Path and password
- * use the same conventions as zc_extract. A nonzero redact hides labels and
- * timestamps. On success, report points to UTF-8 text to release with free().
- * On error, report is set to NULL when supplied.
+/* Read archive properties with the recipient's password, or inspect the public
+ * metadata of a zone directory without a password. Path and password use the
+ * same conventions as zc_extract. A nonzero redact hides identifying details.
+ * On success, report points to UTF-8 text to release with free(). On error,
+ * report is set to NULL when supplied.
  */
 int zc_info(zc_info_request request, char **report);
 
@@ -60,15 +64,17 @@ typedef struct {
     const char *output_directory;
 } zc_zaf_request;
 
-/* Read the ZAF identity and optionally match it to an archive before prompting.
+/* Read the ZAF identity and optionally match it to an archive or zone before prompting.
  * scope must point to ZC_ZAF_SCOPE_SIZE writable bytes. archive_path may be NULL.
  */
 int zc_zaf_prepare(zc_zaf_request request, unsigned char *scope);
 
 /* The password is for the ZAF. A supplied scope must come from zc_zaf_prepare
- * and is checked again before using the password. Inputs are borrowed.
+ * and is checked again before using the password. For a zone directory, the
+ * destination must be outside the source. Inputs are borrowed.
  */
 int zc_extract_with_zaf(zc_zaf_request request);
+/* For a zone directory, match the public identity and report public metadata. */
 int zc_info_with_zaf(zc_zaf_request request, int redact, char **report);
 int zc_zaf_verify(zc_zaf_request request);
 int zc_zaf_info(zc_zaf_request request, int redact, char **report);
