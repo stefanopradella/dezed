@@ -1,6 +1,7 @@
 /build/
 /dec/
 /fixtures/
+/libs/go-fde-zed/
 /local_only/
 /resources/
 /.obsidian/

@@ -17,6 +17,7 @@ private:
     struct Entry {
         std::array<std::uint8_t, MAX_SCOPE_BYTES> scope{};
         std::size_t scopeSize = 0;
+        std::uint8_t kind = 0;
         PasswordBuffer<char> password;
         std::chrono::seconds idle{};
         Clock::time_point used{};
@@ -31,7 +32,7 @@ private:
     Clock::time_point emptySince_ = Clock::now();
     std::size_t count_ = 0;
 
-    Entry* find(std::span<const std::uint8_t> scope);
+    Entry* find(std::uint8_t kind, std::span<const std::uint8_t> scope);
     void remove(Entry& entry, Clock::time_point now);
     void expire(Clock::time_point now);
 };

@@ -1,5 +1,6 @@
 #include "password_buffer.hpp"
 #include "session.hpp"
+#include "session_protocol.hpp"
 #include "zc_core.h"
 
 #include <algorithm>
@@ -57,7 +58,7 @@ bool copyPassword(Argument value, PasswordBuffer<char>& password) {
 }
 
 #ifdef _WIN32
-bool readPassword(PasswordBuffer<char>& password) {
+bool readPassword(PasswordBuffer<char>& password, bool keyFile) {
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD originalMode = 0;
     if (!GetConsoleMode(input, &originalMode) ||
@@ -67,7 +68,7 @@ bool readPassword(PasswordBuffer<char>& password) {
 
     PasswordBuffer<wchar_t> wide;
     bool complete = false;
-    std::cerr << "Password: " << std::flush;
+    std::cerr << (keyFile ? "ZAF password: " : "Password: ") << std::flush;
     for (;;) {
         wchar_t character = 0;
         DWORD count = 0;
@@ -99,7 +100,7 @@ bool readPassword(PasswordBuffer<char>& password) {
     return copyPassword({wide.data.data(), wide.size}, password);
 }
 #else
-bool readPassword(PasswordBuffer<char>& password) {
+bool readPassword(PasswordBuffer<char>& password, bool keyFile) {
     termios original{};
     if (tcgetattr(STDIN_FILENO, &original) != 0) {
         return false;
@@ -115,7 +116,7 @@ bool readPassword(PasswordBuffer<char>& password) {
         return false;
     }
 
-    std::cerr << "Password: " << std::flush;
+    std::cerr << (keyFile ? "ZAF password: " : "Password: ") << std::flush;
     const auto size = read(STDIN_FILENO, password.data.data(), password.data.size());
     const bool complete = size > 0 && password.data[static_cast<std::size_t>(size) - 1] == '\n';
     const bool restored = tcsetattr(STDIN_FILENO, complete ? TCSANOW : TCSAFLUSH, &original) == 0;
@@ -137,9 +138,9 @@ bool terminalInput() {
 #endif
 }
 
-bool getInputPassword(ArgumentCharacter* passwordArgument, PasswordBuffer<char>& password) {
+bool getInputPassword(ArgumentCharacter* passwordArgument, PasswordBuffer<char>& password, bool keyFile) {
     if (passwordArgument == nullptr) {
-        if (readPassword(password)) {
+        if (readPassword(password, keyFile)) {
             return true;
         }
         std::cerr << "dezed: could not read a password from the terminal\n";
@@ -160,45 +161,7 @@ bool getInputPassword(ArgumentCharacter* passwordArgument, PasswordBuffer<char>&
     return copied;
 }
 
-int runArchive(const char* archivePath, const char* outputDirectory, ArgumentCharacter* passwordArgument,
-               bool showInfo, bool redact, const SessionOptions& options) {
-    int status = ZC_INVALID_ARGUMENT;
-    char* text = nullptr;
-    {
-        PasswordBuffer<char> password;
-        const auto usePassword = [&] {
-            if (showInfo) {
-                return zc_info({archivePath, password.data.data(), password.size, redact}, &text);
-            }
-            return zc_extract({archivePath, password.data.data(), password.size, outputDirectory});
-        };
-        auto cached = session::Result::missing;
-        if (!options.disabled && passwordArgument == nullptr) {
-            cached = session::get(password);
-            if (cached == session::Result::error) {
-                std::cerr << "dezed: could not read the session cache\n";
-            }
-        }
-        bool needInput = cached != session::Result::ok;
-        if (!needInput) {
-            status = usePassword();
-            needInput = status == ZC_WRONG_PASSWORD && terminalInput();
-            if (needInput) {
-                std::cerr << "dezed: cached password did not unlock this archive; prompting...\n";
-            }
-        }
-        if (needInput) {
-            password.clear();
-            if (!getInputPassword(passwordArgument, password)) {
-                return EXIT_FAILURE;
-            }
-            status = usePassword();
-            if (status == ZC_OK && !options.disabled && (passwordArgument == nullptr || options.cacheArgument) &&
-                session::put(password, options.idleSeconds) != session::Result::ok) {
-                std::cerr << "dezed: could not cache the password for this session\n";
-            }
-        }
-    }
+int archiveResult(int status, char* text = nullptr) {
     const std::unique_ptr<char, decltype(&std::free)> report{text, &std::free};
     switch (status) {
     case ZC_OK:
@@ -225,6 +188,12 @@ int runArchive(const char* archivePath, const char* outputDirectory, ArgumentCha
     case ZC_UNSUPPORTED:
         std::cerr << "dezed: unsupported archive format or access method\n";
         break;
+    case ZC_INVALID_KEYFILE:
+        std::cerr << "dezed: could not read or unlock the ZAF key file\n";
+        break;
+    case ZC_NO_MATCHING_ACCESS:
+        std::cerr << "dezed: the ZAF key does not match an archive access entry\n";
+        break;
     case ZC_OUTPUT_EXISTS:
         std::cerr << "dezed: a conflicting output path already exists\n";
         break;
@@ -238,17 +207,97 @@ int runArchive(const char* archivePath, const char* outputDirectory, ArgumentCha
     return EXIT_FAILURE;
 }
 
-int runSessionCommand(SessionCommand command, ArgumentCharacter* passwordArgument, const SessionOptions& options) {
+int runArchive(const char* archivePath, const char* outputDirectory, const char* zafPath,
+               ArgumentCharacter* passwordArgument, bool showInfo, bool redact, const SessionOptions& options) {
+    static_assert(ZC_ZAF_SCOPE_SIZE == session::ZAF_SCOPE_BYTES);
+    std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
+    std::span<const std::uint8_t> scope;
+    zc_zaf_request keyFile{archivePath, zafPath, nullptr, 0, nullptr, outputDirectory};
+    if (zafPath != nullptr) {
+        const int status = zc_zaf_prepare(keyFile, identity.data());
+        if (status != ZC_OK) {
+            return archiveResult(status);
+        }
+        keyFile.scope = identity.data();
+        scope = identity;
+    }
+
+    int status = ZC_INVALID_ARGUMENT;
+    char* text = nullptr;
+    {
+        PasswordBuffer<char> password;
+        const auto usePassword = [&] {
+            if (zafPath != nullptr) {
+                keyFile.password = password.data.data();
+                keyFile.password_length = password.size;
+                return showInfo ? zc_info_with_zaf(keyFile, redact, &text) : zc_extract_with_zaf(keyFile);
+            }
+            if (showInfo) {
+                return zc_info({archivePath, password.data.data(), password.size, redact}, &text);
+            }
+            return zc_extract({archivePath, password.data.data(), password.size, outputDirectory});
+        };
+        auto cached = session::Result::missing;
+        if (!options.disabled && passwordArgument == nullptr) {
+            cached = session::get(password, scope);
+            if (cached == session::Result::error) {
+                std::cerr << "dezed: could not read the session cache\n";
+            }
+        }
+        bool needInput = cached != session::Result::ok;
+        if (!needInput) {
+            status = usePassword();
+            needInput = status == ZC_WRONG_PASSWORD && terminalInput();
+            if (needInput) {
+                std::cerr << "dezed: cached password did not unlock this archive; prompting...\n";
+            }
+        }
+        if (needInput) {
+            password.clear();
+            if (!getInputPassword(passwordArgument, password, zafPath != nullptr)) {
+                return EXIT_FAILURE;
+            }
+            status = usePassword();
+            if (status == ZC_OK && !options.disabled && (passwordArgument == nullptr || options.cacheArgument) &&
+                session::put(password, options.idleSeconds, scope) != session::Result::ok) {
+                std::cerr << "dezed: could not cache the password for this session\n";
+            }
+        }
+    }
+    return archiveResult(status, text);
+}
+
+int runSessionCommand(SessionCommand command, const char* zafPath, ArgumentCharacter* passwordArgument,
+                      const SessionOptions& options) {
     if (command == SessionCommand::unlock) {
         if (options.disabled) {
             std::cerr << "dezed: session caching is disabled\n";
             return EXIT_FAILURE;
         }
+        std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
+        std::span<const std::uint8_t> scope;
+        zc_zaf_request keyFile{nullptr, zafPath, nullptr, 0, nullptr, nullptr};
+        if (zafPath != nullptr) {
+            const int status = zc_zaf_prepare(keyFile, identity.data());
+            if (status != ZC_OK) {
+                return archiveResult(status);
+            }
+            keyFile.scope = identity.data();
+            scope = identity;
+        }
         PasswordBuffer<char> password;
-        if (!getInputPassword(passwordArgument, password)) {
+        if (!getInputPassword(passwordArgument, password, zafPath != nullptr)) {
             return EXIT_FAILURE;
         }
-        if (session::put(password, options.idleSeconds) != session::Result::ok) {
+        if (zafPath != nullptr) {
+            keyFile.password = password.data.data();
+            keyFile.password_length = password.size;
+            const int status = zc_zaf_verify(keyFile);
+            if (status != ZC_OK) {
+                return archiveResult(status);
+            }
+        }
+        if (session::put(password, options.idleSeconds, scope) != session::Result::ok) {
             std::cerr << "dezed: could not start or update the session agent\n";
             return EXIT_FAILURE;
         }
@@ -308,10 +357,13 @@ std::uint32_t parseTtl(Argument value) {
 int usage(bool help) {
     auto& output = help ? std::cout : std::cerr;
     output << "Usage: dezed [OPTIONS] ARCHIVE.zed\n"
-           << "       dezed --unlock [--ttl DURATION] [-p PASSWORD]\n"
+           << "       dezed --zaf-info FILE [-r]\n"
+           << "       dezed --unlock [--zaf FILE] [--ttl DURATION] [-p PASSWORD]\n"
            << "       dezed --lock\n"
            << "       dezed --session-status\n\n"
            << "  -i, --info               Show archive properties\n"
+           << "  -k, --keyfile FILE       Unlock an archive with FILE (alias --zaf)\n"
+           << "      --zaf-info FILE      Show ZAF properties without a password\n"
            << "  -p, --password PASSWORD  Supply a password for automation, optionally as '[PASSWORD]'\n"
            << "  -o, --output DIR         Extract into DIR (default is the current directory)\n"
            << "  -r, --redact             Hide identifying details in the info report\n"
@@ -353,6 +405,8 @@ int run(int argc, ArgumentCharacter** argv) {
     const ArgumentCharacter* archivePath = nullptr;
     ArgumentCharacter* outputDirectory = nullptr;
     ArgumentCharacter* passwordArgument = nullptr;
+    ArgumentCharacter* zafPath = nullptr;
+    ArgumentCharacter* zafInfoPath = nullptr;
     ArgumentCharacter* ttlArgument = nullptr;
     bool parseOptions = true;
     bool showInfo = false;
@@ -413,6 +467,10 @@ int run(int argc, ArgumentCharacter** argv) {
                 target = &passwordArgument;
             } else if (matches(option, "--output") || matches(option, "-o")) {
                 target = &outputDirectory;
+            } else if (matches(option, "--zaf") || matches(option, "--keyfile") || matches(option, "-k")) {
+                target = &zafPath;
+            } else if (matches(option, "--zaf-info")) {
+                target = &zafInfoPath;
             } else if (matches(option, "--ttl")) {
                 target = &ttlArgument;
             } else {
@@ -451,29 +509,53 @@ int run(int argc, ArgumentCharacter** argv) {
         return usage(false);
     }
     const SessionOptions options{disabled, cacheArgument, ttl};
-    if (command != SessionCommand::none) {
-        if (archivePath != nullptr || outputDirectory != nullptr || showInfo || redact || cacheArgument || noSession ||
-            (command != SessionCommand::unlock && (ttlArgument != nullptr || passwordArgument != nullptr))) {
+    const bool showZAF = zafInfoPath != nullptr || (showInfo && zafPath != nullptr && archivePath == nullptr);
+    if (showZAF) {
+        if (command != SessionCommand::none || archivePath != nullptr || outputDirectory != nullptr ||
+            passwordArgument != nullptr || cacheArgument || ttlArgument != nullptr ||
+            (zafInfoPath != nullptr && zafPath != nullptr)) {
             return usage(false);
         }
-        return runSessionCommand(command, passwordArgument, options);
+        if (zafInfoPath != nullptr) {
+            zafPath = zafInfoPath;
+        }
     }
-    if (archivePath == nullptr || (showInfo && outputDirectory != nullptr) || (redact && !showInfo)) {
+    if (command != SessionCommand::none) {
+        if (archivePath != nullptr || outputDirectory != nullptr || showInfo || redact || cacheArgument || noSession ||
+            (command != SessionCommand::unlock && (ttlArgument != nullptr || passwordArgument != nullptr || zafPath != nullptr))) {
+            return usage(false);
+        }
+    } else if (!showZAF && (archivePath == nullptr || (showInfo && outputDirectory != nullptr) || (redact && !showInfo))) {
         return usage(false);
     }
 
 #ifdef _WIN32
-    const std::string archive = utf8Path(archivePath);
-    const std::string destination = outputDirectory == nullptr ? "." : utf8Path(outputDirectory);
-    if (archive.empty() || destination.empty()) {
-        std::cerr << "dezed: invalid archive or output path\n";
+    const std::string archiveUtf8 = archivePath == nullptr ? "" : utf8Path(archivePath);
+    const std::string destinationUtf8 = outputDirectory == nullptr ? "." : utf8Path(outputDirectory);
+    const std::string zafUtf8 = zafPath == nullptr ? "" : utf8Path(zafPath);
+    if ((archivePath != nullptr && archiveUtf8.empty()) || destinationUtf8.empty() ||
+        (zafPath != nullptr && zafUtf8.empty())) {
+        std::cerr << "dezed: invalid archive, output, or ZAF path\n";
         return EXIT_FAILURE;
     }
-    return runArchive(archive.c_str(), destination.c_str(), passwordArgument, showInfo, redact, options);
+    const char* archive = archivePath == nullptr ? nullptr : archiveUtf8.c_str();
+    const char* zaf = zafPath == nullptr ? nullptr : zafUtf8.c_str();
+    const char* destination = destinationUtf8.c_str();
 #else
-    return runArchive(archivePath, outputDirectory == nullptr ? "." : outputDirectory,
-                      passwordArgument, showInfo, redact, options);
+    const char* archive = archivePath;
+    const char* zaf = zafPath;
+    const char* destination = outputDirectory == nullptr ? "." : outputDirectory;
 #endif
+    if (showZAF) {
+        char* report = nullptr;
+        const zc_zaf_request request{nullptr, zaf, nullptr, 0, nullptr, nullptr};
+        const int status = zc_zaf_info(request, redact, &report);
+        return archiveResult(status, report);
+    }
+    if (command != SessionCommand::none) {
+        return runSessionCommand(command, zaf, passwordArgument, options);
+    }
+    return runArchive(archive, destination, zaf, passwordArgument, showInfo, redact, options);
 }
 
 } // namespace

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/go-fde/zed"
 )
 
 //export zc_info
@@ -21,8 +23,11 @@ func zc_info(request C.zc_info_request, report **C.char) C.int {
 		return status
 	}
 	defer archive.Close()
-	info := archive.Info()
+	*report = C.CString(formatArchiveInfo(archive.Info(), request.redact != 0))
+	return C.ZC_OK
+}
 
+func formatArchiveInfo(info zed.Info, redact bool) string {
 	var encryption string
 	switch info.EncryptionMode {
 	case 103:
@@ -41,7 +46,7 @@ func zc_info(request C.zc_info_request, report **C.char) C.int {
 	}
 
 	creator, created := "[redacted]", "[redacted]"
-	if request.redact == 0 {
+	if !redact {
 		creator = displayText(info.CreatedWith)
 		// This identifier is displayed as ZoneCentral 0.83.10 in the vendor's properties window.
 		if strings.EqualFold(info.CreatedWith, "{00000010-A830-4CA8-8868-36F59DEFD14D}") {
@@ -57,19 +62,29 @@ func zc_info(request C.zc_info_request, report **C.char) C.int {
 	fmt.Fprintf(&text, "Encrypted container information\nEncryption: %s - %d bits\n", encryption, info.KeyBytes*8)
 	fmt.Fprintf(&text, "Created by: %s (Format %s)\nCreated on: %s\n\n", creator, format, created)
 	text.WriteString("Accesses to this encrypted container\n")
-	for _, user := range info.Users {
+	writeAccessRows(&text, info.Users, redact)
+	return text.String()
+}
+
+func writeAccessRows(text *strings.Builder, users []zed.User, redact bool) {
+	for _, user := range users {
 		label := "[redacted]"
-		if request.redact == 0 {
-			label = displayText(user.Login)
+		if !redact {
+			name := user.Login
+			if user.KeyFile != "" {
+				name = user.KeyFile
+			}
+			label = displayText(name)
 		}
 		method := user.Method
-		if method == "rsa" {
+		switch method {
+		case "rsa":
 			method = "RSA key"
+		case "zaf":
+			method = "ZAF reference"
 		}
-		fmt.Fprintf(&text, "  %s (%s)\n", label, method)
+		fmt.Fprintf(text, "  %s (%s)\n", label, method)
 	}
-	*report = C.CString(text.String())
-	return C.ZC_OK
 }
 
 func displayText(value string) string {

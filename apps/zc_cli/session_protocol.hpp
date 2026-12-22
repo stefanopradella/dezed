@@ -13,9 +13,10 @@ inline constexpr auto IO_TIMEOUT = std::chrono::seconds(2);
 inline constexpr std::size_t HEADER_BYTES = 12;
 inline constexpr std::size_t MAX_PAYLOAD_BYTES = 4096;
 inline constexpr std::size_t MAX_SCOPE_BYTES = 64;
+inline constexpr std::size_t ZAF_SCOPE_BYTES = 32;
 inline constexpr std::uint8_t VERSION = 1;
-// Kinds 2 and 3 are reserved for key-file credentials.
 inline constexpr std::uint8_t ARCHIVE_PASSWORD = 1;
+inline constexpr std::uint8_t ZAF_PASSWORD = 2;
 
 enum class Opcode : std::uint8_t {
     ping = 0x01, put = 0x02, get = 0x03, evict = 0x04, lock = 0x05, status = 0x06,

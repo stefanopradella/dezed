@@ -15,6 +15,12 @@ constexpr std::size_t SCOPE_FIELDS = 4;
 constexpr std::size_t PUT_FIELDS = 14;
 constexpr std::size_t SECRET_FIELDS = 6;
 
+void writeScope(std::uint8_t* payload, std::span<const std::uint8_t> zafScope, std::size_t offset) {
+    payload[0] = zafScope.empty() ? ARCHIVE_PASSWORD : ZAF_PASSWORD;
+    write16(payload + 2, static_cast<std::uint16_t>(zafScope.size()));
+    std::ranges::copy(zafScope, payload + offset);
+}
+
 std::uint32_t remaining(Clock::time_point deadline, Clock::time_point now) {
     return static_cast<std::uint32_t>(std::chrono::ceil<std::chrono::seconds>(deadline - now).count());
 }
@@ -50,11 +56,14 @@ bool sendFrame(Connection connection, const Frame& frame, Clock::time_point dead
     return writeBytes(connection, std::span(frame.bytes).first(HEADER_BYTES + frame.size()), deadline);
 }
 
-Result get(PasswordBuffer<char>& password) {
+Result get(PasswordBuffer<char>& password, std::span<const std::uint8_t> zafScope) {
     password.clear();
+    if (!zafScope.empty() && zafScope.size() != ZAF_SCOPE_BYTES) {
+        return Result::error;
+    }
     Frame frame;
-    frame.set(Opcode::get, SCOPE_FIELDS);
-    frame.payload()[0] = ARCHIVE_PASSWORD;
+    frame.set(Opcode::get, static_cast<std::uint32_t>(SCOPE_FIELDS + zafScope.size()));
+    writeScope(frame.payload(), zafScope, SCOPE_FIELDS);
     const auto result = exchange(frame, false);
     if (result != Result::ok) {
         return result;
@@ -74,17 +83,18 @@ Result get(PasswordBuffer<char>& password) {
     return Result::ok;
 }
 
-Result put(const PasswordBuffer<char>& password, std::uint32_t idleSeconds) {
-    if (password.size > MAX_PASSWORD_BYTES || idleSeconds < MIN_IDLE_SECONDS || idleSeconds > MAX_TTL_SECONDS) {
+Result put(const PasswordBuffer<char>& password, std::uint32_t idleSeconds, std::span<const std::uint8_t> zafScope) {
+    if (password.size > MAX_PASSWORD_BYTES || idleSeconds < MIN_IDLE_SECONDS || idleSeconds > MAX_TTL_SECONDS ||
+        (!zafScope.empty() && zafScope.size() != ZAF_SCOPE_BYTES)) {
         return Result::error;
     }
     Frame frame;
-    frame.set(Opcode::put, static_cast<std::uint32_t>(PUT_FIELDS + password.size));
-    frame.payload()[0] = ARCHIVE_PASSWORD;
+    frame.set(Opcode::put, static_cast<std::uint32_t>(PUT_FIELDS + zafScope.size() + password.size));
+    writeScope(frame.payload(), zafScope, PUT_FIELDS);
     write32(frame.payload() + 4, idleSeconds);
     write32(frame.payload() + 8, DEFAULT_ABSOLUTE_SECONDS);
     write16(frame.payload() + 12, static_cast<std::uint16_t>(password.size));
-    std::memcpy(frame.payload() + PUT_FIELDS, password.data.data(), password.size);
+    std::memcpy(frame.payload() + PUT_FIELDS + zafScope.size(), password.data.data(), password.size);
     return exchange(frame, true) == Result::ok && isResponse(frame, Opcode::ok, 0) ? Result::ok : Result::error;
 }
 
@@ -116,13 +126,14 @@ Clock::time_point Agent::Entry::deadline() const {
 void Agent::Entry::clear() {
     clearPassword(scope.data(), scope.size());
     scopeSize = 0;
+    kind = 0;
     password.clear();
     present = false;
 }
 
-Agent::Entry* Agent::find(std::span<const std::uint8_t> scope) {
+Agent::Entry* Agent::find(std::uint8_t kind, std::span<const std::uint8_t> scope) {
     for (auto& entry : entries_) {
-        if (entry.present && entry.scopeSize == scope.size() &&
+        if (entry.present && entry.kind == kind && entry.scopeSize == scope.size() &&
             std::equal(scope.begin(), scope.end(), entry.scope.begin())) {
             return &entry;
         }
@@ -208,11 +219,13 @@ bool Agent::reply(std::uint32_t pid) {
         }
     }
 
-    if (size >= SCOPE_FIELDS && payload[0] == ARCHIVE_PASSWORD && payload[1] == 0) {
+    if (size >= SCOPE_FIELDS && payload[1] == 0) {
+        const auto kind = payload[0];
         const auto scopeSize = read16(payload + 2);
-        if (scopeSize <= MAX_SCOPE_BYTES) {
+        if ((kind == ARCHIVE_PASSWORD && scopeSize <= MAX_SCOPE_BYTES) ||
+            (kind == ZAF_PASSWORD && scopeSize == ZAF_SCOPE_BYTES)) {
             if ((opcode == Opcode::get || opcode == Opcode::evict) && size == SCOPE_FIELDS + scopeSize) {
-                auto* entry = find({payload + SCOPE_FIELDS, scopeSize});
+                auto* entry = find(kind, {payload + SCOPE_FIELDS, scopeSize});
                 if (opcode == Opcode::evict) {
                     if (entry != nullptr) {
                         remove(*entry, now);
@@ -235,7 +248,7 @@ bool Agent::reply(std::uint32_t pid) {
                 const auto secretSize = read16(payload + 12);
                 if (idle >= MIN_IDLE_SECONDS && idle <= MAX_TTL_SECONDS && absolute > 0 && absolute <= MAX_TTL_SECONDS &&
                     secretSize <= MAX_PASSWORD_BYTES && size == PUT_FIELDS + scopeSize + secretSize) {
-                    auto* entry = find({payload + PUT_FIELDS, scopeSize});
+                    auto* entry = find(kind, {payload + PUT_FIELDS, scopeSize});
                     if (entry == nullptr) {
                         entry = &*std::ranges::min_element(entries_, [](const Entry& left, const Entry& right) {
                             return left.present != right.present ? !left.present : left.used < right.used;
@@ -245,6 +258,7 @@ bool Agent::reply(std::uint32_t pid) {
                         }
                     }
                     entry->clear();
+                    entry->kind = kind;
                     std::memcpy(entry->scope.data(), payload + PUT_FIELDS, scopeSize);
                     entry->scopeSize = scopeSize;
                     std::memcpy(entry->password.data.data(), payload + PUT_FIELDS + scopeSize, secretSize);

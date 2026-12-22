@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 
-def run(command, directory, terminal_input, env=None):
+def run(command, directory, terminal_input, env=None, prompt=b"Password: "):
     master, slave = pty.openpty()
     original_mode = termios.tcgetattr(slave)
     try:
@@ -19,7 +19,7 @@ def run(command, directory, terminal_input, env=None):
             try:
                 output = bytearray()
                 deadline = time.monotonic() + 5
-                while b"Password: " not in output:
+                while prompt not in output:
                     remaining = max(0, deadline - time.monotonic())
                     assert select.select([master], [], [], remaining)[0], "password prompt timed out"
                     output.extend(os.read(master, 4096))
@@ -108,12 +108,16 @@ def check_info(binary, archive, directory, password, wrong_password):
     assert b"Created by: ZoneCentral 0.83.10 (Format v2)" in report, "wrong creator or format"
     assert b"Created on: Monday, December 21, 2026, 4:14:08 PM UTC" in report, "wrong creation time"
     assert b"  Test (password)" in report, "password recipient is missing"
+    references = [line for line in report.splitlines() if line.endswith(b".zaf (ZAF reference)")]
+    assert len(references) == 1, "expected the stored ZAF reference"
 
     code, report = run(command + ["--redact"], directory, password, env=env)
     assert code == 0, "could not inspect the archive with redaction"
     assert b"Created by: [redacted] (Format v2)" in report, "creator was disclosed"
     assert b"Created on: [redacted]" in report, "creation time was disclosed"
     assert b"  [redacted] (password)" in report and b"  Test (password)" not in report, "recipient was disclosed"
+    assert b"  [redacted] (ZAF reference)" in report, "redacted ZAF reference is missing"
+    assert references[0] not in report, "key-file name was disclosed"
 
     code, report = run(command, directory, wrong_password, env=env)
     assert code != 0 and b"incorrect password" in report, "info accepted the wrong password"
@@ -143,9 +147,16 @@ def check_password_options(binary, archive, directory, password, wrong_password,
     result = run_without_terminal([binary, "-p", b"x" * 1025, archive.name], directory)
     assert result.returncode != 0 and b"invalid password argument" in result.stderr, "oversized password was accepted"
 
+    bad_key = directory / "invalid.zaf"
+    bad_key.write_bytes(b"invalid access file")
+    result = run_without_terminal([binary, "--zaf", bad_key, "--info", archive.name], directory)
+    assert result.returncode != 0 and b"ZAF key file" in result.stderr, "invalid ZAF went past preflight"
+    assert b"password:" not in result.stderr.lower() and not result.stdout, "invalid ZAF prompted or produced a report"
+
     for flag in ("-h", "--help"):
         result = run_without_terminal([binary, flag], directory)
-        options = (b"-i, --info", b"-p, --password", b"-o, --output", b"-r, --redact", b"-h, --help")
+        options = (b"-i, --info", b"-k, --keyfile", b"--zaf-info", b"-p, --password", b"-o, --output",
+                   b"-r, --redact", b"-h, --help")
         assert result.returncode == 0 and all(option in result.stdout for option in options), "help is incomplete"
 
 

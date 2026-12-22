@@ -6,6 +6,7 @@ find_program(GO_EXECUTABLE go REQUIRED)
 find_package(Threads REQUIRED)
 
 set(core_source "${CMAKE_CURRENT_SOURCE_DIR}/libs/zc_core")
+set(zed_fork_source "${CMAKE_CURRENT_SOURCE_DIR}/libs/go-fde-zed")
 set(core_archive "${CMAKE_CURRENT_BINARY_DIR}/libzc_core.a")
 set(go_c_compiler "${CMAKE_C_COMPILER}")
 set(go_build_options -buildvcs=false -mod=readonly -buildmode=c-archive)
@@ -21,13 +22,17 @@ if(DEZED_SANITIZERS)
     endif()
 endif()
 
+file(GLOB zed_fork_files CONFIGURE_DEPENDS "${zed_fork_source}/*.go")
+list(FILTER zed_fork_files EXCLUDE REGEX "_test\\.go$")
+
 add_custom_command(
     OUTPUT "${core_archive}"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/libzc_core.h"
-    COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=1 "CC=${go_c_compiler}"
+    COMMAND "${CMAKE_COMMAND}" -E env GOWORK=off CGO_ENABLED=1 "CC=${go_c_compiler}"
             "${GO_EXECUTABLE}" build ${go_build_options} -o "${core_archive}" .
-    DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/include/zc_core.h"
+    DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go" "${core_source}/include/zc_core.h"
             "${core_source}/go.mod" "${core_source}/go.sum"
+            "${zed_fork_source}/go.mod" ${zed_fork_files}
     WORKING_DIRECTORY "${core_source}"
     VERBATIM
 )

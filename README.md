@@ -1,10 +1,12 @@
 # dezed
 
-`dezed` extracts files from a PRIM’X `.zed` archive using the recipient’s password. The C++20 CLI calls a reusable `zc_core` library through a C API, leaving room for future ZoneCentral folder support.
+`dezed` extracts files from a PRIM’X `.zed` archive using a recipient password or a password-protected ZAF access file. The C++20 CLI calls a reusable `zc_core` library through a C API, leaving room for future ZoneCentral folder support.
 
 ## Build from scratch
 
 The build requires CMake 3.20 or newer, a C and C++20 toolchain, and Go 1.27.1 or newer. CMake enables cgo and builds the reader into the executable. The first build downloads the Go modules pinned in `libs/zc_core/go.mod` and `go.sum`, unless they are already cached.
+
+The Go module uses a local replacement at `libs/go-fde-zed`. Place the fork checkout with the RSA and ZAF changes there before building a fresh copy of `dezed`.
 
 ### Linux (Debian or Ubuntu)
 
@@ -61,6 +63,8 @@ Extraction preserves the archive’s directory structure. The current directory 
 | Short | Long | Effect |
 | --- | --- | --- |
 | `-i` | `--info` | Display archive properties. |
+| `-k FILE` | `--keyfile FILE`, `--zaf FILE` | Unlock through the specified ZAF access file. |
+| | `--zaf-info FILE` | Display ZAF access-file properties without prompting. |
 | `-p PASSWORD` | `--password PASSWORD` | Supply the password for extraction or inspection. |
 | `-o DIR` | `--output DIR` | Select the extraction directory and create it if needed. |
 | `-r` | `--redact` | Hide the creator, timestamp, and recipient names in the info report. |
@@ -81,12 +85,23 @@ Existing directories can be reused. Extraction checks for conflicts with files a
 
 ### Archive information
 
-`--info` displays a read-only report with the encryption mode, key size, creator, format version, local creation time, and access entries exposed by the archive reader. Local key-file availability is outside this report.
+`--info` displays a read-only report with the encryption mode, key size, creator, format version, local creation time, and access entries stored in the archive. It lists password recipients, RSA entries, and ZAF references. ZAF references show the stored key-file name when available. Local key-file availability and the contents of a referenced personal access list are outside this report. `--redact` hides access labels and key-file names.
 
 ```sh
 dezed --info Test.zed
 dezed -i -r Test.zed
 ```
+
+### Personal access files
+
+Use `--zaf` with an explicit file path. `dezed` checks that its public key belongs to an archive recipient before prompting for the ZAF password. The same option works with `--info`. To inspect the key file itself, use `--zaf-info FILE` or `--info --zaf FILE` without an archive.
+
+```sh
+dezed --zaf Test.zaf --no-session --output extracted Test.zed
+dezed --zaf-info Test.zaf --redact
+```
+
+The reader supports the version 0100 ZAF envelope, RSA private keys encoded as PKCS#1 or PKCS#8 DER, and the documented RSAES-PKCS1-v1_5 archive wrapping. Archives with metadata seals authenticate the control record and catalog during RSA unlock. `--redact` hides identifying access labels and dates. The key-file report omits directory-service metadata.
 
 ### Session persistence
 
@@ -102,6 +117,8 @@ After a successful interactive extraction or inspection, `dezed` caches the pass
 | `--ttl DURATION` | Set the idle timeout for new entries, from `10s` to `24h`. The default is `15m`. |
 
 An explicit `-p` password bypasses cache reads. Add `--session` to cache it after a successful operation. A cache hit refreshes the idle timeout without extending the eight-hour lifetime. An empty agent exits after one minute.
+
+ZAF passwords use a separate cache entry bound to the access-file identity and RSA public key. `--unlock --zaf FILE` verifies the ZAF password before caching it. Renaming or moving the same access file preserves its cache entry.
 
 The agent keeps the cache and its message buffer in locked memory. Linux uses a private Unix socket under `$XDG_RUNTIME_DIR/dezed`, or `/tmp/dezed-uid-<uid>` when that variable is unset. Windows uses a local named pipe restricted to the current user and requests exclusion of the vault from Windows Error Reporting. The agent requires its memory protections before accepting passwords. Processes running as the same user can access the cache. [Windows Error Reporting memory exclusion](https://learn.microsoft.com/en-us/windows/win32/api/werapi/nf-werapi-werregisterexcludedmemoryblock)
 
@@ -122,7 +139,9 @@ int status = zc_extract((zc_extract_request){archive, password, password_length,
 
 `zc_info` returns the property report as a UTF-8 string. Release the returned string with `free()`.
 
-v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals are outside the v0 scope. The core links `go-fde/zed` v0.4.0 (BSD-3-Clause) for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
+Call `zc_zaf_prepare` to obtain the key-file scope and check an optional archive match before requesting a password. Pass the ZAF path and its password in `zc_zaf_request` to `zc_extract_with_zaf` or `zc_info_with_zaf`. The optional scope binds a later call to the same ZAF identity. `zc_zaf_verify` checks a password for session setup and `zc_zaf_info` reads key-file metadata.
+
+v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals are outside the v0 scope. The core links a local fork of `go-fde/zed` (BSD-3-Clause) for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
 
 ## Verify
 

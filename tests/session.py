@@ -82,6 +82,17 @@ def check_protocol(endpoint):
         raise AssertionError("repeated GET extended the absolute expiry")
     assert observed, "scoped entry was unavailable before its deadline"
 
+    key_scope = bytes(range(32))
+    for kind in (1, 2):
+        put = struct.pack("<BBHIIH", kind, 0, len(key_scope), 10, 60, 1)
+        assert packet(endpoint, 2, put + key_scope + bytes([kind]))[0] == 0x81, "could not store credential kind"
+    for kind in (1, 2):
+        get = struct.pack("<BBH", kind, 0, len(key_scope)) + key_scope
+        opcode, payload = packet(endpoint, 3, get)
+        assert opcode == 0x82 and payload[6:] == bytes([kind]), "key-file and archive scopes overlapped"
+        assert packet(endpoint, 4, get)[0] == 0x81
+    assert packet(endpoint, 3, struct.pack("<BBH", 2, 0, 0))[0] == 0x8f, "accepted unscoped ZAF password"
+
     scope = b"eviction"
     put = struct.pack("<BBHIIH", 1, 0, len(scope), 10, 60, 0) + scope
     get = struct.pack("<BBH", 1, 0, len(scope)) + scope

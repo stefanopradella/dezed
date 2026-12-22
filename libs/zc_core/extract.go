@@ -37,27 +37,40 @@ func zc_extract(request C.zc_extract_request) C.int {
 }
 
 func openArchive(archivePath, password *C.char, passwordLength C.size_t) (*zed.Archive, C.int) {
-	if archivePath == nil || passwordLength > math.MaxInt || (password == nil && passwordLength != 0) {
+	secret, valid := borrowedPassword(password, passwordLength)
+	if archivePath == nil || !valid {
 		return nil, C.ZC_INVALID_ARGUMENT
 	}
 	name := C.GoString(archivePath)
 	if name == "" {
 		return nil, C.ZC_INVALID_ARGUMENT
 	}
-	// Borrow the caller's password buffer for the synchronous unlock.
-	archive, err := zed.OpenFile(name, unsafe.String((*byte)(unsafe.Pointer(password)), int(passwordLength)))
+	archive, err := zed.OpenFile(name, secret)
+	return archive, archiveError(err)
+}
+
+func borrowedPassword(password *C.char, length C.size_t) (string, bool) {
+	if length > math.MaxInt || (password == nil && length != 0) {
+		return "", false
+	}
+	return unsafe.String((*byte)(unsafe.Pointer(password)), int(length)), true
+}
+
+func archiveError(err error) C.int {
 	var pathError *os.PathError
 	switch {
 	case err == nil:
-		return archive, C.ZC_OK
+		return C.ZC_OK
 	case errors.Is(err, zed.ErrPassword):
-		return nil, C.ZC_WRONG_PASSWORD
+		return C.ZC_WRONG_PASSWORD
+	case errors.Is(err, zed.ErrNoAccess):
+		return C.ZC_NO_MATCHING_ACCESS
 	case errors.Is(err, zed.ErrUnsupported):
-		return nil, C.ZC_UNSUPPORTED
+		return C.ZC_UNSUPPORTED
 	case errors.As(err, &pathError):
-		return nil, C.ZC_INPUT_ERROR
+		return C.ZC_INPUT_ERROR
 	default:
-		return nil, C.ZC_INVALID_ARCHIVE
+		return C.ZC_INVALID_ARCHIVE
 	}
 }
 

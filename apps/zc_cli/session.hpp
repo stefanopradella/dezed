@@ -3,6 +3,7 @@
 #include "password_buffer.hpp"
 
 #include <cstdint>
+#include <span>
 
 namespace session {
 
@@ -18,8 +19,9 @@ struct Status {
     std::uint32_t maximumSeconds = 0;
 };
 
-Result get(PasswordBuffer<char>& password);
-Result put(const PasswordBuffer<char>& password, std::uint32_t idleSeconds);
+Result get(PasswordBuffer<char>& password, std::span<const std::uint8_t> zafScope = {});
+Result put(const PasswordBuffer<char>& password, std::uint32_t idleSeconds,
+           std::span<const std::uint8_t> zafScope = {});
 Result lock();
 Result status(Status& info);
 int runAgent();

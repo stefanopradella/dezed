@@ -17,6 +17,8 @@ enum {
     ZC_OUTPUT_EXISTS,
     ZC_OUTPUT_ERROR,
     ZC_EXTRACTION_ERROR,
+    ZC_INVALID_KEYFILE,
+    ZC_NO_MATCHING_ACCESS,
 };
 
 typedef struct {
@@ -46,6 +48,30 @@ typedef struct {
  * On error, report is set to NULL when supplied.
  */
 int zc_info(zc_info_request request, char **report);
+
+enum { ZC_ZAF_SCOPE_SIZE = 32 };
+
+typedef struct {
+    const char *archive_path;
+    const char *zaf_path;
+    const char *password;
+    size_t password_length;
+    const unsigned char *scope;
+    const char *output_directory;
+} zc_zaf_request;
+
+/* Read the ZAF identity and optionally match it to an archive before prompting.
+ * scope must point to ZC_ZAF_SCOPE_SIZE writable bytes. archive_path may be NULL.
+ */
+int zc_zaf_prepare(zc_zaf_request request, unsigned char *scope);
+
+/* The password is for the ZAF. A supplied scope must come from zc_zaf_prepare
+ * and is checked again before using the password. Inputs are borrowed.
+ */
+int zc_extract_with_zaf(zc_zaf_request request);
+int zc_info_with_zaf(zc_zaf_request request, int redact, char **report);
+int zc_zaf_verify(zc_zaf_request request);
+int zc_zaf_info(zc_zaf_request request, int redact, char **report);
 
 #ifdef __cplusplus
 }
