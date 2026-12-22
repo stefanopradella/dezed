@@ -21,7 +21,7 @@ enum {
     ZC_NO_MATCHING_ACCESS,
     ZC_ZONE_AUTHENTICATION_ERROR,
     ZC_ZONE_OUTPUT_OVERLAP,
-    ZC_ZONE_SHORT_CHUNK,
+    ZC_ZONE_SHORT_CHUNK, /* Retained for source compatibility. */
 };
 
 typedef struct {

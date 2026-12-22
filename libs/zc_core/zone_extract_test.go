@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/go-fde/zed"
 )
@@ -94,10 +96,36 @@ func TestZoneCBCExactTwoBlocks(t *testing.T) {
 	}
 }
 
-func zoneReferenceEncrypt(block cipher.Block, plain []byte, iv [16]byte) []byte {
+func zoneReferenceEncrypt(block cipher.Block, name string, plain []byte, iv [16]byte) []byte {
+	if len(plain) == 0 {
+		return nil
+	}
+	if len(plain) < 16 {
+		units := utf16.Encode([]rune(strings.ToUpper(name)))
+		var encoded []byte
+		for _, u := range units {
+			encoded = binary.LittleEndian.AppendUint16(encoded, u)
+		}
+		digest := sha256.Sum256(encoded)
+		var mask [16]byte
+		for i := range mask {
+			mask[i] = iv[i] ^ digest[i]
+		}
+		block.Encrypt(mask[:], mask[:])
+		out := make([]byte, len(plain))
+		for i := range plain {
+			out[i] = plain[i] ^ mask[i]
+		}
+		return out
+	}
 	var encrypted []byte
-	for position, index := 0, uint64(0); position < len(plain); position, index = position+512, index+1 {
-		chunk := plain[position:min(len(plain), position+512)]
+	for position, index := 0, uint64(0); position < len(plain); index++ {
+		remaining := len(plain) - position
+		chunkSize := 512
+		if remaining < 512+16 {
+			chunkSize = remaining
+		}
+		chunk := plain[position : position+chunkSize]
 		counter := iv
 		for byteIndex := 0; byteIndex < 8; byteIndex++ {
 			counter[byteIndex] ^= byte(index >> (8 * byteIndex))
@@ -108,12 +136,13 @@ func zoneReferenceEncrypt(block cipher.Block, plain []byte, iv [16]byte) []byte 
 		cipher.NewCBCEncrypter(block, counter[:]).CryptBlocks(padded, padded)
 		if len(padded) == 16 {
 			encrypted = append(encrypted, padded...)
-			continue
+		} else {
+			end := len(padded)
+			encrypted = append(encrypted, padded[:end-32]...)
+			encrypted = append(encrypted, padded[end-16:]...)
+			encrypted = append(encrypted, padded[end-32:len(chunk)-16]...)
 		}
-		end := len(padded)
-		encrypted = append(encrypted, padded[:end-32]...)
-		encrypted = append(encrypted, padded[end-16:]...)
-		encrypted = append(encrypted, padded[end-32:len(chunk)-16]...)
+		position += chunkSize
 	}
 	return encrypted
 }
@@ -121,27 +150,40 @@ func zoneReferenceEncrypt(block cipher.Block, plain []byte, iv [16]byte) []byte 
 func TestZoneFileBoundaries(t *testing.T) {
 	block, _ := aes.NewCipher(bytes.Repeat([]byte{0x93}, 32))
 	iv := [16]byte{0x21, 0xef, 0x44, 0xab, 0x12, 0x64, 0x81, 0x55, 0xfe}
-	for _, size := range []int{0, 16, 17, 31, 32, 33, 511, 512, 528, 529, 3648} {
+	for _, size := range []int{0, 1, 8, 15, 16, 17, 31, 32, 33, 511, 512, 513, 526, 527, 528, 529, 1024, 1025, 1038, 1039, 1040, 3648} {
 		plain := make([]byte, size)
 		for i := range plain {
 			plain[i] = byte(i*37 + i/256)
 		}
-		ct := zoneReferenceEncrypt(block, plain, iv)
+		name := "Sample.txt"
+		ct := zoneReferenceEncrypt(block, name, plain, iv)
 		if len(ct) != size {
 			t.Fatalf("size %d, reference ciphertext length %d", size, len(ct))
 		}
 		var output bytes.Buffer
-		if err := decryptZoneFile(&output, bytes.NewReader(ct), int64(size), block, iv); err != nil ||
+		if err := decryptZoneFile(&output, bytes.NewReader(ct), name, int64(size), block, iv); err != nil ||
 			!bytes.Equal(output.Bytes(), plain) {
 			t.Fatalf("size %d, incorrect plaintext or read error %v", size, err)
 		}
 	}
-	for _, size := range []int{1, 15, 513, 527} {
-		var output bytes.Buffer
-		err := decryptZoneFile(&output, bytes.NewReader(make([]byte, size)), int64(size), block, iv)
-		if !errors.Is(err, zed.ErrUnsupported) || output.Len() != 0 {
-			t.Fatalf("size %d, unsupported short chunk returned %v after writing %d bytes", size, err, output.Len())
-		}
+	// Short files derive their mask from the uppercase basename (case-insensitive).
+	shortPlain := []byte("0123456789abcde")
+	ctLower := zoneReferenceEncrypt(block, "short.txt", shortPlain, iv)
+	ctUpper := zoneReferenceEncrypt(block, "SHORT.TXT", shortPlain, iv)
+	ctOther := zoneReferenceEncrypt(block, "other.txt", shortPlain, iv)
+	if !bytes.Equal(ctLower, ctUpper) {
+		t.Fatal("short-file encryption was case-sensitive")
+	}
+	if bytes.Equal(ctLower, ctOther) {
+		t.Fatal("different basenames produced identical short-file ciphertexts")
+	}
+	var out bytes.Buffer
+	if err := decryptZoneFile(&out, bytes.NewReader(ctLower), "SHORT.TXT", int64(len(shortPlain)), block, iv); err != nil ||
+		!bytes.Equal(out.Bytes(), shortPlain) {
+		t.Fatalf("case-insensitive short-file decrypt failed: %v", err)
+	}
+	if err := decryptZoneFile(&bytes.Buffer{}, bytes.NewReader(ctLower), "", int64(len(shortPlain)), block, iv); !errors.Is(err, zed.ErrFormat) {
+		t.Fatalf("empty short-file name returned %v, want ErrFormat", err)
 	}
 }
 
@@ -190,7 +232,11 @@ func TestZoneExport(t *testing.T) {
 		t.Fatalf("candidate seal authentication returned %d", status)
 	}
 	payload := bytes.Repeat([]byte("zone payload\n"), 41)
-	write("sub/encrypted.txt", zoneReferenceEncrypt(block, payload, control.iv))
+	shortPayload := []byte("short zone data")
+	mergedPayload := bytes.Repeat([]byte("A"), 526)
+	write("sub/encrypted.txt", zoneReferenceEncrypt(block, "encrypted.txt", payload, control.iv))
+	write("sub/short.txt", zoneReferenceEncrypt(block, "short.txt", shortPayload, control.iv))
+	write("sub/merged.txt", zoneReferenceEncrypt(block, "merged.txt", mergedPayload, control.iv))
 	write("sub/Excluded.ZED", []byte("excluded"))
 	write("empty.txt", nil)
 	for _, destination := range []string{source, filepath.Join(source, "new"), base} {
@@ -207,13 +253,6 @@ func TestZoneExport(t *testing.T) {
 		t.Fatal("nested zone was accepted")
 	}
 	if err := root.Remove("sub/.zcctl"); err != nil {
-		t.Fatal(err)
-	}
-	write("short.txt", make([]byte, 15))
-	if status := exportZone(root, control, block, destination); status == 0 {
-		t.Fatal("encrypted short file was accepted")
-	}
-	if err := root.Remove("short.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Symlink("sub/encrypted.txt", "alias.txt"); err == nil {
@@ -239,10 +278,17 @@ func TestZoneExport(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"empty.txt", "sub/Excluded.ZED", "sub/encrypted.txt"}; !slices.Equal(names, want) {
+	wantFiles := map[string][]byte{
+		"empty.txt":         nil,
+		"sub/Excluded.ZED":  []byte("excluded"),
+		"sub/encrypted.txt": payload,
+		"sub/merged.txt":    mergedPayload,
+		"sub/short.txt":     shortPayload,
+	}
+	if want := []string{"empty.txt", "sub/Excluded.ZED", "sub/encrypted.txt", "sub/merged.txt", "sub/short.txt"}; !slices.Equal(names, want) {
 		t.Fatalf("unexpected export manifest %s", strings.Join(names, ", "))
 	}
-	for file, want := range map[string][]byte{"empty.txt": nil, "sub/encrypted.txt": payload, "sub/Excluded.ZED": []byte("excluded")} {
+	for file, want := range wantFiles {
 		data, err := os.ReadFile(filepath.Join(destination, file))
 		if err != nil || !bytes.Equal(data, want) {
 			t.Fatalf("%s export differs", file)
@@ -250,5 +296,49 @@ func TestZoneExport(t *testing.T) {
 	}
 	if status := exportZone(root, control, block, destination); status == 0 {
 		t.Fatal("export accepted a conflicting destination")
+	}
+
+	existingEmpty := filepath.Join(base, "existing-empty")
+	if err := os.Mkdir(existingEmpty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if status := exportZone(root, control, block, existingEmpty); status != 0 {
+		t.Fatalf("export into existing empty directory returned %d", status)
+	}
+	for file, want := range wantFiles {
+		data, err := os.ReadFile(filepath.Join(existingEmpty, file))
+		if err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("existing empty destination %s differs", file)
+		}
+	}
+
+	t.Chdir(base)
+	if status := exportZone(root, control, block, "relative-export"); status != 0 {
+		t.Fatalf("export to relative destination returned %d", status)
+	}
+	if data, err := os.ReadFile(filepath.Join(base, "relative-export", "sub", "encrypted.txt")); err != nil || !bytes.Equal(data, payload) {
+		t.Fatal("relative destination export differs")
+	}
+
+	aliasBase := t.TempDir()
+	linkedSource := filepath.Join(aliasBase, "zone-link")
+	if err := os.Symlink(source, linkedSource); err == nil {
+		linkedRoot, err := openZoneRoot(linkedSource)
+		if err != nil {
+			t.Fatalf("openZoneRoot rejected symlinked zone root: %v", err)
+		}
+		defer linkedRoot.Close()
+		for _, blocked := range []string{source, filepath.Join(source, "new"), base, linkedSource} {
+			if status := exportZone(linkedRoot, control, block, blocked); status == 0 {
+				t.Fatalf("symlinked zone root accepted overlapping destination %q", blocked)
+			}
+		}
+		linkedOut := filepath.Join(aliasBase, "linked-export")
+		if status := exportZone(linkedRoot, control, block, linkedOut); status != 0 {
+			t.Fatalf("export from symlinked zone root returned %d", status)
+		}
+		if data, err := os.ReadFile(filepath.Join(linkedOut, "sub", "encrypted.txt")); err != nil || !bytes.Equal(data, payload) {
+			t.Fatal("symlinked zone root export differs")
+		}
 	}
 }

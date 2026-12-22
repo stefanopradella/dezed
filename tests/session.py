@@ -108,6 +108,51 @@ def check_protocol(endpoint):
     assert identity(endpoint)[0] == 7
 
 
+def check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop):
+    fixture = fixtures / "ex2"
+    reference = fixture / "plaintext"
+    control = fixture / ".zcctl"
+    if not reference.is_dir() or not control.is_file():
+        return
+    identities = list(fixture.glob("*.zaf"))
+    assert len(identities) == 1, "disposable zone needs one ZAF fixture"
+    files = sorted(reference.glob("*.txt"))
+    assert len(files) == 4, "unexpected disposable zone files"
+
+    zone = root / "zaf-zone"
+    zone.mkdir()
+    shutil.copyfile(control, zone / control.name)
+    for file in files:
+        shutil.copyfile(fixture / file.name, zone / file.name)
+
+    bad = cli("--unlock", "--zaf", identities[0], "-p", wrong)
+    assert bad.returncode != 0 and b"incorrect password" in bad.stderr, "wrong ZAF unlock password accepted"
+    assert not endpoint.exists(), "failed ZAF unlock started a session agent"
+
+    assert cli("--unlock", "--zaf", identities[0], "-p", bracketed, "--ttl", "30s").returncode == 0
+    assert identity(endpoint)[0] == 1
+
+    out1 = root / "zaf-out-1"
+    first = cli("--source", zone, "--zaf", identities[0], "--output", out1)
+    assert first.returncode == 0 and not first.stderr, "zone export did not reuse cached ZAF password"
+    for file in files:
+        assert (out1 / file.name).read_bytes() == file.read_bytes(), "cached ZAF zone export differs"
+
+    renamed_zaf = root / "moved-identity.zaf"
+    shutil.copyfile(identities[0], renamed_zaf)
+    out2 = root / "zaf-out-2"
+    second = cli("--source", zone, "--zaf", renamed_zaf, "--output", out2)
+    assert second.returncode == 0 and not second.stderr, "renamed ZAF did not reuse its cached password"
+    for file in files:
+        assert (out2 / file.name).read_bytes() == file.read_bytes(), "renamed ZAF zone export differs"
+
+    out3 = root / "zaf-out-3"
+    bypassed = cli("--source", zone, "--zaf", identities[0], "--no-session", "--output", out3)
+    assert bypassed.returncode != 0 and not out3.exists(), "--no-session reused cached ZAF password"
+    stop()
+    print("Verified ZAF-scoped session unlock, zone export reuse, and rename invariance")
+
+
 def main():
     binary, fixtures = map(Path, sys.argv[1:])
     binary = binary.resolve()
@@ -218,6 +263,7 @@ def main():
             assert identity(endpoint)[0] == 1 and cli("--info", archive).returncode == 0
             check_protocol(endpoint)
             stop()
+            check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop)
 
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
                 stale.bind(str(endpoint))

@@ -230,8 +230,7 @@ def check_disposable_zone(binary, fixtures, directory, password):
     identities = list(fixture.glob("*.zaf"))
     assert len(identities) == 1, "disposable zone needs one ZAF fixture"
     files = sorted(reference.glob("*.txt"))
-    short = [file for file in files if 0 < file.stat().st_size < 16]
-    assert len(files) == 4 and len(short) == 1, "unexpected disposable zone references"
+    assert len(files) == 4, "unexpected disposable zone references"
 
     source = directory / "disposable zone"
     output = directory / "disposable output"
@@ -241,18 +240,47 @@ def check_disposable_zone(binary, fixtures, directory, password):
         shutil.copyfile(fixture / file.name, source / file.name)
     command = [binary, "--source", source, "--output", output, "--zaf", identities[0], "--no-session"]
 
-    code, diagnostic = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
-    assert code != 0 and b"encrypted chunk shorter than one AES block" in diagnostic
-    assert not output.exists(), "unsupported file left a partial zone export"
-
-    (source / short[0].name).unlink()
     code, _ = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
     assert code == 0, "disposable zone export failed"
-    expected = {file.name for file in files if file not in short}
+    expected = {file.name for file in files}
     assert {file.name for file in output.iterdir()} == expected, "unexpected disposable export files"
     for name in expected:
         assert (output / name).read_bytes() == (reference / name).read_bytes(), "zone plaintext differs"
-    print("Verified disposable zone authentication, byte-for-byte export, and short-file rejection")
+
+    linked_source = directory / "disposable zone link"
+    linked_source.symlink_to(source, target_is_directory=True)
+    linked_output = directory / "disposable linked output"
+    code, _ = run([binary, "--source", linked_source, "--output", linked_output, "--zaf", identities[0],
+                   "--no-session"], directory, password + b"\n", prompt=b"ZAF password: ")
+    assert code == 0, "disposable zone export through symlinked root failed"
+    for name in expected:
+        assert (linked_output / name).read_bytes() == (reference / name).read_bytes(), "symlinked zone plaintext differs"
+
+    test2_dir = fixture / "test2"
+    test2_zed = fixture / "test2.zed"
+    if test2_dir.is_dir() and test2_zed.is_file():
+        test2_ref = directory / "disposable test2 reference"
+        result = run_without_terminal([binary, "--source", test2_zed, "--zaf", identities[0],
+                                       "--output", test2_ref, "--no-session",
+                                       "-p", b"[" + password + b"]"], directory)
+        assert result.returncode == 0 and not result.stderr, "disposable test2.zed extraction failed"
+        test2_source = directory / "disposable test2 zone"
+        test2_source.mkdir()
+        shutil.copyfile(control, test2_source / control.name)
+        shutil.copytree(test2_dir, test2_source / "test2")
+        test2_output = directory / "disposable test2 output"
+        result = run_without_terminal([binary, "--source", test2_source, "--zaf", identities[0],
+                                       "--output", test2_output, "--no-session",
+                                       "-p", b"[" + password + b"]"], directory)
+        assert result.returncode == 0 and not result.stderr, "disposable test2 zone export failed"
+        ref_files = sorted(file.name for file in test2_ref.iterdir() if file.is_file())
+        out_files = sorted(file.name for file in (test2_output / "test2").iterdir() if file.is_file())
+        assert out_files == ref_files and len(ref_files) >= 6, "unexpected disposable test2 export manifest"
+        for name in ref_files:
+            assert (test2_output / "test2" / name).read_bytes() == (test2_ref / name).read_bytes(), (
+                f"test2 zone plaintext differs for {name}"
+            )
+    print("Verified disposable zone authentication and byte-for-byte export (including short files and merged final chunks)")
 
 
 def main():

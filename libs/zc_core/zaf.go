@@ -166,18 +166,11 @@ func inspectZoneWithZAF(path string, zafPath *C.char) (zoneControl, C.int) {
 }
 
 func extractZoneWithZAF(request C.zc_zaf_request, path, destination string) C.int {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() {
-		return C.ZC_INPUT_ERROR
-	}
-	root, err := os.OpenRoot(path)
+	root, err := openZoneRoot(path)
 	if err != nil {
 		return C.ZC_INPUT_ERROR
 	}
 	defer root.Close()
-	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
-		return C.ZC_INPUT_ERROR
-	}
 	control, err := readZoneControlAt(root)
 	if err != nil {
 		return archiveError(err)

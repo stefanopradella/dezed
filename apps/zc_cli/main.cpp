@@ -212,9 +212,6 @@ int archiveResult(int status, char* text = nullptr, bool zone = false) {
     case ZC_ZONE_OUTPUT_OVERLAP:
         std::cerr << "dezed: the source zone and output directory must not overlap\n";
         break;
-    case ZC_ZONE_SHORT_CHUNK:
-        std::cerr << "dezed: the zone contains an encrypted chunk shorter than one AES block\n";
-        break;
     default:
         std::cerr << (zone ? "dezed: could not read the zone file or write the output file\n"
                            : "dezed: could not read the archive payload or write the output file\n");

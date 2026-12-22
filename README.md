@@ -67,7 +67,7 @@ dezed --source /path/to/zone --info --redact
 dezed --source /path/to/zone --info --redact --zaf Test.zaf
 ```
 
-Zone export requires a valid control seal and supports encrypted chunks that contain at least one AES block. The exporter reports an unsupported short chunk before creating output. [ZoneCentral format notes](docs/zonecentral-file-format.md)
+Zone export requires a valid control seal and exports empty files, short files (`1..15` bytes, bound to the uppercase basename), and multi-chunk files (`512`-byte `CBC-CS3` chunks with `513..527`-byte merged final chunks). [ZoneCentral format notes](docs/zonecentral-file-format.md)
 
 ```sh
 dezed --source /path/to/zone --zaf Test.zaf --no-session --output /path/to/export
@@ -159,7 +159,7 @@ v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals 
 
 ## Verify
 
-Run `go -C libs/zc_core test ./...` for the zone parser and export tests and `ctest --test-dir build --output-on-failure` for the CLI tests. On Unix, the extraction and session tests use Python 3.9+ and local test data. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
+Run `go -C libs/zc_core test ./...` for the zone parser and export tests and `ctest --test-dir build --output-on-failure` for the CLI tests. On Unix, the extraction and session tests use Python 3.9+ and local test data. CTest reports a skip when the required test data is missing. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
 
 ## Clean-room implementation
 

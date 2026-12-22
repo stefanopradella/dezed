@@ -21,11 +21,15 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/go-fde/zed"
 )
 
-const zoneChunkBytes = 512
+const (
+	zoneChunkBytes    = 512
+	maxZoneChunkBytes = zoneChunkBytes + aes.BlockSize - 1
+)
 
 func authenticateZone(control zoneControl, key *rsa.PrivateKey) (cipher.Block, C.int) {
 	recipient, err := control.zafRecipient(&key.PublicKey)
@@ -67,11 +71,6 @@ func exportZone(source *os.Root, control zoneControl, block cipher.Block, destin
 	if err != nil {
 		return archiveError(err)
 	}
-	for _, entry := range entries {
-		if !entry.Dir && !zoneChunkLayoutSupported(entry.Size) && !zoneExcluded(control.exceptions, entry.Path) {
-			return C.ZC_ZONE_SHORT_CHUNK
-		}
-	}
 	output, status := openZoneDestination(source, destination)
 	if status != C.ZC_OK {
 		return status
@@ -92,7 +91,7 @@ func exportZone(source *os.Root, control zoneControl, block cipher.Block, destin
 			if zoneExcluded(control.exceptions, entry.Path) {
 				_, err = io.CopyN(file, input, entry.Size)
 			} else {
-				err = decryptZoneFile(file, input, entry.Size, block, control.iv)
+				err = decryptZoneFile(file, input, entry.Name, entry.Size, block, control.iv)
 			}
 			info, statErr := input.Stat()
 			if err != nil || statErr != nil || !zoneFileUnchanged(info, entry) {
@@ -105,6 +104,29 @@ func exportZone(source *os.Root, control zoneControl, block cipher.Block, destin
 
 func zoneFileUnchanged(info fs.FileInfo, entry zed.Entry) bool {
 	return info.Size() == entry.Size && info.ModTime().Equal(entry.Modified)
+}
+
+func openZoneRoot(path string) (*os.Root, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fs.ErrInvalid
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		if err == nil {
+			err = fs.ErrInvalid
+		}
+		return nil, err
+	}
+	return root, nil
 }
 
 func openZoneFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
@@ -318,18 +340,32 @@ func zoneWildcard(pattern, name string) bool {
 	return patternIndex == len(tokens)
 }
 
-func decryptZoneFile(output io.Writer, input io.Reader, size int64, block cipher.Block, zoneIV [aes.BlockSize]byte) error {
-	if !zoneChunkLayoutSupported(size) {
-		return zed.ErrUnsupported
+func decryptZoneFile(output io.Writer, input io.Reader, name string, size int64, block cipher.Block, zoneIV [aes.BlockSize]byte) error {
+	if size < 0 {
+		return zed.ErrFormat
 	}
-	var buffer [zoneChunkBytes]byte
+	if size == 0 {
+		return nil
+	}
+	if size < aes.BlockSize {
+		return decryptZoneShortFile(output, input, name, size, block, zoneIV)
+	}
+	var buffer [maxZoneChunkBytes]byte
+	var iv [aes.BlockSize]byte
 	defer clear(buffer[:])
+	defer clear(iv[:])
 	for index := uint64(0); size > 0; index++ {
-		chunk := buffer[:min(size, zoneChunkBytes)]
+		// Merge a trailing sub-block tail (1..15 bytes) into the preceding
+		// 512-byte chunk so every CBC-CS3 chunk has at least one full block.
+		chunkSize := int64(zoneChunkBytes)
+		if size < zoneChunkBytes+aes.BlockSize {
+			chunkSize = size
+		}
+		chunk := buffer[:chunkSize]
 		if _, err := io.ReadFull(input, chunk); err != nil {
 			return err
 		}
-		iv := zoneIV
+		iv = zoneIV
 		binary.LittleEndian.PutUint64(iv[:], binary.LittleEndian.Uint64(iv[:])^index)
 		block.Encrypt(iv[:], iv[:])
 		decryptZoneChunk(block, iv[:], chunk)
@@ -338,14 +374,43 @@ func decryptZoneFile(output io.Writer, input io.Reader, size int64, block cipher
 		} else if n != len(chunk) {
 			return io.ErrShortWrite
 		}
-		size -= int64(len(chunk))
+		size -= chunkSize
 	}
 	return nil
 }
 
-func zoneChunkLayoutSupported(size int64) bool {
-	tail := size % zoneChunkBytes
-	return size >= 0 && (tail == 0 || tail >= aes.BlockSize)
+func decryptZoneShortFile(output io.Writer, input io.Reader, name string, size int64, block cipher.Block, zoneIV [aes.BlockSize]byte) error {
+	if name == "" {
+		return zed.ErrFormat
+	}
+	var buffer [aes.BlockSize]byte
+	var mask [aes.BlockSize]byte
+	defer clear(buffer[:])
+	defer clear(mask[:])
+	chunk := buffer[:size]
+	if _, err := io.ReadFull(input, chunk); err != nil {
+		return err
+	}
+	zoneShortFileMask(block, zoneIV, name, &mask)
+	subtle.XORBytes(chunk, chunk, mask[:size])
+	if n, err := output.Write(chunk); err != nil {
+		return err
+	} else if n != len(chunk) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
+func zoneShortFileMask(block cipher.Block, zoneIV [aes.BlockSize]byte, name string, mask *[aes.BlockSize]byte) {
+	units := utf16.Encode([]rune(strings.ToUpper(name)))
+	encoded := make([]byte, len(units)*2)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(encoded[i*2:], unit)
+	}
+	digest := sha256.Sum256(encoded)
+	defer clear(digest[:])
+	subtle.XORBytes(mask[:], zoneIV[:], digest[:aes.BlockSize])
+	block.Encrypt(mask[:], mask[:])
 }
 
 // decryptZoneChunk takes a chunk containing at least one complete AES block.
@@ -362,6 +427,8 @@ func decryptZoneChunk(block cipher.Block, iv, chunk []byte) {
 	last := chunk[headSize : headSize+aes.BlockSize]
 	stolen := chunk[headSize+aes.BlockSize:]
 	var decoded, penultimate [aes.BlockSize]byte
+	defer clear(decoded[:])
+	defer clear(penultimate[:])
 	block.Decrypt(decoded[:], last)
 	copy(penultimate[:], stolen)
 	copy(penultimate[tailSize:], decoded[tailSize:])

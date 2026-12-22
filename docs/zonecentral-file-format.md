@@ -1,6 +1,6 @@
 # ZoneCentral zone file format
 
-Interoperability notes for reading a ZoneCentral folder or a volume rooted at an encrypted zone. The offsets below were checked against a ZoneCentral control file. `dezed --info` parses the public control metadata and can match a ZAF recipient. Local interoperability testing verified the RSA wrapping and HMAC input described below.
+Interoperability notes for reading a ZoneCentral folder or a volume rooted at an encrypted zone. `dezed --info` parses the public control metadata and can match a ZAF recipient. Local interoperability checks verified authenticated export, short-file decryption, and merged final chunks.
 
 ## Control file envelope
 
@@ -37,10 +37,13 @@ The control uses a four-byte big-endian tag, a four-byte big-endian value length
 1. Read the control file and locate the access record for the public key in the explicitly supplied `.zaf`. `--source ZONE --info --redact --zaf Test.zaf` performs this check without prompting for a password. [Local ZAF interoperability notes](zaf-interoperability.md)
 2. Unlock the `.zaf` with its password at a hidden local prompt. The observed recipient with wrapping ID `1` uses RSAES-PKCS1-v1_5. ZoneCentral's Q2021.1 certified configuration documents a PKCS#1 v2.2 RSA mode with SHA-256. [Local ZAF interoperability notes](zaf-interoperability.md) · [ZoneCentral security target, §2.3.2.1](https://cyber.gouv.fr/sites/default/files/document_type/ANSSI-Cible-2022_39fr.pdf#page=17)
 3. Require the control seal before using the zone settings or creating output. The reader unwraps a 32-byte seal key with AES-CBC and PKCS#7 and checks HMAC-SHA-256 directly over the decoded control records preceding the seal. The seal must bind to the zone identifier. [ZoneCentral security target, FPT_SDI_EXT.2](https://cyber.gouv.fr/sites/default/files/document_type/ANSSI-Cible-2022_39fr.pdf#page=63)
-4. Apply the authenticated cipher settings and exceptions. The reader uses 512-byte chunks and derives each IV by encrypting the zone IV XOR the little-endian chunk index. Chunks of at least 16 bytes use CBC-CS3. An encrypted final chunk shorter than 16 bytes stops the export before output creation. [Control-file layout notes](zcctl-zone-decryption-spec.md) · [NIST CBC ciphertext stealing addendum](https://csrc.nist.gov/pubs/sp/800/38/a/sup/final)
+4. Apply the authenticated cipher settings and exceptions:
+   - Empty files (`0` bytes) remain empty.
+   - Short files (`1..15` bytes) derive a per-filename stream mask from the uppercase basename encoded as UTF-16LE (without a NUL terminator): `mask = AES-ECB(zone_key, zone_iv XOR SHA-256(UTF-16LE(UPPER(basename)))[:16])`, and `plaintext = ciphertext XOR mask[:len]`. Renaming a `< 16`-byte encrypted file outside ZoneCentral changes its basename and therefore breaks decryption.
+   - Files of at least `16` bytes are split into `512`-byte chunks, except when `512 < remaining < 528` (a trailing `1..15`-byte tail): ZoneCentral merges that tail into the preceding `512`-byte chunk so the final chunk is `513..527` bytes. Each chunk derives its IV as `AES-ECB(zone_key, zone_iv XOR LE64(chunk_index))` and decrypts with `CBC-CS3`. [Control-file layout notes](zcctl-zone-decryption-spec.md) · [NIST CBC ciphertext stealing addendum](https://csrc.nist.gov/pubs/sp/800/38/a/sup/final)
 
 ## Verification with ZoneCentral
 
-The plaintext references came from a matching `.zed` archive. Authenticated zone export matches the 16-, 17-, and 3,648-byte files byte for byte. The 15-byte file exercises the unsupported short-chunk case. The CLI regression uses isolated copies to check both successful export and rejection before output creation.
+Authenticated zone export matches the plaintext from corresponding `.zed` archives byte for byte. The 11 samples include `1`-, `8`-, and `15`-byte files with distinct basenames or subdirectories, `16`- and `17`-byte files, a `526`-byte merged-tail file (`512 + 14`), and a `3,648`-byte multi-chunk file. The CLI tests verify these exports on isolated copies and check ZAF-scoped session reuse.
 
 The `.zaf` password can also be tested locally with `dezed --info --redact --no-session --zaf Test.zaf Test.zed` when the archive has a matching recipient. Zone inspection uses only the public identity. Zone extraction combines RSA unwrap and seal verification failures in a single authentication error.
