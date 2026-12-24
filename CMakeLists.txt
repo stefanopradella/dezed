@@ -24,7 +24,8 @@ endif()
 add_custom_command(
     OUTPUT "${core_archive}"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/libzc_core.h"
-    COMMAND "${CMAKE_COMMAND}" -E env GOWORK=off CGO_ENABLED=1 "CC=${go_c_compiler}"
+    COMMAND "${CMAKE_COMMAND}" -E env GOWORK=off CGO_ENABLED=1 ${DEZED_GO_TARGET_ENV}
+            "CC=${go_c_compiler}" "CXX=${CMAKE_CXX_COMPILER}"
             "${GO_EXECUTABLE}" build ${go_build_options} -o "${core_archive}" .
     DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go"
             "${core_source}/zone.go" "${core_source}/zone_extract.go" "${core_source}/include/zc_core.h"
@@ -66,7 +67,7 @@ if(DEZED_SANITIZERS)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
     add_test(NAME cli_help COMMAND dezed --help)
     if(UNIX)
         find_package(Python3 3.9 QUIET COMPONENTS Interpreter)

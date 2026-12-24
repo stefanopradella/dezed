@@ -8,46 +8,34 @@ The build requires CMake 3.20 or newer, a C and C++20 toolchain, and Go 1.27.1 o
 
 Go downloads the pinned reader fork with RSA and ZAF support as a regular module dependency. [Reader fork revision](https://github.com/stefanopradella/zed/commit/f64baf0471e80998d84915e7e34f9e01e2dc1930)
 
-### Linux (Debian or Ubuntu)
+### Ubuntu
 
-Install CMake and the compiler toolchain.
+Use Ubuntu 24.04 LTS or newer with Go 1.27.1 or newer on `PATH`. These commands build a native Linux binary and cross-compile for Windows x86-64. [Go installation guide for Linux](https://go.dev/doc/install)
 
 ```sh
 sudo apt update
-sudo apt install build-essential cmake
+sudo apt install build-essential cmake g++-mingw-w64-x86-64-posix
 ```
 
-Install Go and confirm `go version` reports 1.27.1 or newer in the shell you will build from. [Go installation guide](https://go.dev/doc/install)
-
-Run the build from the repository root. The executable is `build/dezed`.
+Run the builds from the repository root.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake -S . -B build/linux -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release
+cmake --build build/linux --parallel
+
+cmake -S . -B build/windows-amd64 -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
+cmake --build build/windows-amd64 --parallel
 ```
 
-### Windows (MSYS2 UCRT64)
-
-Install and update MSYS2, then open its **UCRT64** shell. Install the UCRT64 packages for Go, GCC, CMake, and Ninja. [MSYS2 setup](https://www.msys2.org/), [CMake in MSYS2](https://www.msys2.org/docs/cmake/)
-
-```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-go \
-  mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
-```
-
-Run the build from the repository root in the same shell. The executable is `build/dezed.exe`.
-
-```sh
-cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-```
+The binaries are `build/linux/dezed` and `build/windows-amd64/dezed.exe`.
 
 ## Usage
 
-From the repository root on Linux, run the command below with an archive named `Test.zed` in the current directory. On Windows, use `./build/dezed.exe` in the same command.
+From the repository root on Linux, run the command below with an archive named `Test.zed` in the current directory. On Windows, use `build/windows-amd64/dezed.exe`.
 
 ```sh
-./build/dezed Test.zed
+./build/linux/dezed Test.zed
 ```
 
 Once `dezed` is on `PATH`, pass the archive path with `--source` or as a positional argument. Use `--output` to choose a destination.
@@ -162,7 +150,7 @@ The core uses a BSD-3-Clause fork of `go-fde/zed` for archive reading and decryp
 
 ## Verify
 
-Run `go -C libs/zc_core test ./...` for the zone parser and export tests and `ctest --test-dir build --output-on-failure` for the CLI tests. On Unix, the extraction and session tests use Python 3.9+ and local test data. CTest reports a skip when the required test data is missing. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
+Run `go -C libs/zc_core test ./...` for the zone parser and export tests. For the CLI tests, run `ctest --test-dir build/linux --output-on-failure`. On Unix, the extraction and session tests use Python 3.9+ and local test data. CTest reports a skip when the required test data is missing. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
 
 ## Clean-room implementation
 
