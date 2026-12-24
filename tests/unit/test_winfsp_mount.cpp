@@ -32,16 +32,59 @@ int main() {
     CHECK(getSecurity(&fs, nullptr, nullptr, &size) == STATUS_SUCCESS);
     CHECK(wideToUtf8Path(const_cast<PWSTR>(L"\\")) == ".");
     CHECK(wideToUtf8Path(const_cast<PWSTR>(L"\\folder\\file.txt")) == "folder/file.txt");
+    CHECK(wideToUtf8Path(const_cast<PWSTR>(L"\\folder\\")) == "folder");
+
+    // Verify per-handle UserContext2 mode so concurrent opens do not double-free OpenNode.
+    const auto rwParams = makeWinFspVolumeParams(true);
+    CHECK(rwParams.UmFileContextIsUserContext2 == 1);
+    CHECK(rwParams.ReadOnlyVolume == 0);
+    const auto roParams = makeWinFspVolumeParams(false);
+    CHECK(roParams.UmFileContextIsUserContext2 == 1);
+    CHECK(roParams.ReadOnlyVolume == 1);
+
+    // Verify write-intent classification and protected path detection.
+    CHECK(!wantsFileWrite(FILE_OPEN << 24, FILE_READ_DATA | FILE_READ_ATTRIBUTES));
+    CHECK(!wantsFileWrite(FILE_OPEN << 24, DELETE));
+    CHECK(wantsFileWrite(FILE_OPEN << 24, FILE_WRITE_DATA));
+    CHECK(wantsFileWrite(FILE_OPEN << 24, FILE_APPEND_DATA));
+    CHECK(wantsFileWrite(FILE_OVERWRITE << 24, FILE_READ_ATTRIBUTES));
+    CHECK(wantsFileWrite(FILE_OVERWRITE_IF << 24, 0));
+    CHECK(wantsFileWrite(FILE_SUPERSEDE << 24, DELETE));
+
+    CHECK(isProtectedZonePath(".zcctl"));
+    CHECK(isProtectedZonePath("sub/.ZCCTL"));
+    CHECK(isProtectedZonePath("Zone.sav"));
+    CHECK(isProtectedZonePath("__backup.zc1"));
+    CHECK(isProtectedZonePath("user.zaf"));
+    CHECK(!isProtectedZonePath("sub/user.zaf"));
+    CHECK(!isProtectedZonePath("Prova1.txt"));
+
+    INT64 sec = 0;
+    INT32 nsec = 0;
+    CHECK(!fileTimeToUnix(0, sec, nsec));
+    CHECK(!fileTimeToUnix(static_cast<UINT64>(-1LL), sec, nsec));
+    CHECK(!fileTimeToUnix(static_cast<UINT64>(-2LL), sec, nsec));
+    const UINT64 ft = unixToFileTime(1700000000, 123456700);
+    CHECK(fileTimeToUnix(ft, sec, nsec));
+    CHECK(sec == 1700000000 && nsec == 123456700);
 
     auto iface = makeWinFspInterface();
-    CHECK(iface.Create && iface.Open && iface.Overwrite);
+    CHECK(iface.Create && iface.Open && iface.Overwrite && iface.SetBasicInfo);
     CHECK(iface.Overwrite == overwriteNode);
+    CHECK(iface.SetBasicInfo == setBasicInfo);
     OpenNode node{};
     FSP_FSCTL_FILE_INFO info{};
     CHECK(iface.Overwrite(&fs, &node, 0, FALSE, 4096, &info) == STATUS_MEDIA_WRITE_PROTECTED);
+    CHECK(iface.SetBasicInfo(&fs, &node, 0, 0, 0, 0, 0, &info) == STATUS_MEDIA_WRITE_PROTECTED);
     context.writable = true;
     node.isDir = true;
     CHECK(iface.Overwrite(&fs, &node, 0, FALSE, 4096, &info) == STATUS_FILE_IS_A_DIRECTORY);
+    node.isDir = false;
+    node.file = 0;
+    CHECK(iface.Overwrite(&fs, &node, 0, FALSE, 4096, &info) == STATUS_FILE_DELETED);
+    CHECK(iface.SetBasicInfo(&fs, &node, 0, 0, 0, 0, 0, &info) == STATUS_FILE_DELETED);
+    node.path = "user.zaf";
+    CHECK(iface.CanDelete(&fs, &node, const_cast<PWSTR>(L"\\USER.ZAF")) == STATUS_ACCESS_DENIED);
 
     // Exercise WinFsp's real open dispatcher. It rejects even FILE_OPEN when
     // Overwrite is absent. Synthetic root metadata avoids needing a USB zone.
@@ -57,12 +100,13 @@ int main() {
         };
         iface.Open = [](FSP_FILE_SYSTEM*, PWSTR, UINT32, UINT32, PVOID* node,
                         FSP_FSCTL_FILE_INFO* info) -> NTSTATUS {
-            *node = nullptr;
+            *node = reinterpret_cast<PVOID>(0x1234);
             std::memset(info, 0, sizeof(*info));
             info->FileAttributes = FILE_ATTRIBUTE_DIRECTORY;
             return STATUS_SUCCESS;
         };
         fs.Interface = &iface;
+        fs.UmFileContextIsUserContext2 = rwParams.UmFileContextIsUserContext2;
         alignas(FSP_FSCTL_TRANSACT_REQ) BYTE reqBuf[sizeof(FSP_FSCTL_TRANSACT_REQ) + 4]{};
         alignas(FSP_FSCTL_TRANSACT_RSP) BYTE rspBuf[FSP_FSCTL_TRANSACT_RSP_SIZEMAX]{};
         auto* req = reinterpret_cast<FSP_FSCTL_TRANSACT_REQ*>(reqBuf);
@@ -73,6 +117,8 @@ int main() {
         req->FileName.Size = 2 * sizeof(WCHAR);
         std::memcpy(req->Buffer, L"\\", 2 * sizeof(WCHAR));
         CHECK(dispatch(&fs, req, rsp) == STATUS_SUCCESS);
+        CHECK(rsp->Rsp.Create.Opened.UserContext == 0);
+        CHECK(rsp->Rsp.Create.Opened.UserContext2 == 0x1234);
         // Prove the test detects the original failure.
         iface.Overwrite = nullptr;
         CHECK(dispatch(&fs, req, rsp) == STATUS_INVALID_DEVICE_REQUEST);

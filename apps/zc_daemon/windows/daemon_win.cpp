@@ -27,6 +27,7 @@ public:
         dezed::fs::WinFspMountOptions winOpts;
         winOpts.writable = (options.requestedMode == MountMode::readWrite);
         winOpts.displayLabel = options.volumeLabel;
+        winOpts.sourceRoot = options.sourceRoot.string();
         winOpts.stopFlag = stopFlag_;
         winOpts.onReady = [&](const std::string& mp) {
             if (options.onReady) {

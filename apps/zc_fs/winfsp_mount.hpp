@@ -11,6 +11,7 @@ namespace dezed::fs {
 struct WinFspMountOptions {
     bool writable = false;
     std::string displayLabel;
+    std::string sourceRoot;
     std::function<void(const std::string& mountPoint)> onReady;
     const std::atomic<bool>* stopFlag = nullptr;
 };

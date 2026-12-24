@@ -6,11 +6,13 @@
 #include "drive_letter.hpp"
 #include "winfsp_mount.hpp"
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef DEZED_WINFSP
@@ -70,6 +72,9 @@ std::string wideToUtf8Path(PWSTR widePath) {
     while (!utf8.empty() && utf8.front() == '/') {
         utf8.erase(utf8.begin());
     }
+    while (!utf8.empty() && utf8.back() == '/') {
+        utf8.pop_back();
+    }
     return utf8.empty() ? "." : utf8;
 }
 
@@ -85,6 +90,173 @@ std::wstring utf8ToWide(std::string_view text) {
     std::wstring out(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
     return out;
+}
+
+bool equalsIgnoreCaseUtf8(std::string_view a, std::string_view b) {
+    if (a == b) {
+        return true;
+    }
+    const std::wstring wa = utf8ToWide(a);
+    const std::wstring wb = utf8ToWide(b);
+    if (wa.size() != wb.size()) {
+        return false;
+    }
+    return CompareStringOrdinal(wa.data(), static_cast<int>(wa.size()),
+                                wb.data(), static_cast<int>(wb.size()), TRUE) == CSTR_EQUAL;
+}
+
+std::string toUpperAscii(std::string_view value) {
+    std::string out(value);
+    for (char& ch : out) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<char>(ch - ('a' - 'A'));
+        }
+    }
+    return out;
+}
+
+bool isProtectedZonePath(std::string_view relPath) {
+    if (relPath.empty() || relPath == ".") {
+        return false;
+    }
+    const std::size_t slash = relPath.rfind('/');
+    const bool atRoot = (slash == std::string_view::npos);
+    const std::string_view base = atRoot ? relPath : relPath.substr(slash + 1);
+    const std::string upper = toUpperAscii(base);
+    if (upper == ".ZCCTL") {
+        return true;
+    }
+    if (atRoot) {
+        if (upper == "ZONE.SAV") {
+            return true;
+        }
+        if (upper.size() >= 5 && upper.starts_with("__") && upper.find(".ZC", 2) != std::string::npos) {
+            return true;
+        }
+        if (upper.ends_with(".ZAF")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool wantsFileWrite(UINT32 createOptions, UINT32 grantedAccess) {
+    const UINT32 disposition = (createOptions >> 24) & 0xffu;
+    if (disposition == FILE_OVERWRITE ||
+        disposition == FILE_OVERWRITE_IF ||
+        disposition == FILE_SUPERSEDE) {
+        return true;
+    }
+    return (grantedAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+}
+
+std::string resolveZonePath(zc_zone_handle zone, const std::string& rawPath, bool resolveLeaf,
+                            bool* matchedExisting = nullptr) {
+    if (matchedExisting) {
+        *matchedExisting = false;
+    }
+    if (rawPath.empty() || rawPath == ".") {
+        if (matchedExisting) {
+            *matchedExisting = true;
+        }
+        return ".";
+    }
+    if (zone == 0) {
+        return rawPath;
+    }
+    if (resolveLeaf) {
+        zc_zone_entry entry{};
+        if (zc_zone_stat(zone, rawPath.c_str(), &entry) == ZC_OK) {
+            if (matchedExisting) {
+                *matchedExisting = true;
+            }
+            return rawPath;
+        }
+    }
+
+    std::vector<std::string_view> parts;
+    std::size_t start = 0;
+    while (start < rawPath.size()) {
+        const std::size_t slash = rawPath.find('/', start);
+        const std::size_t end = (slash == std::string::npos) ? rawPath.size() : slash;
+        if (end > start) {
+            parts.emplace_back(rawPath.data() + start, end - start);
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    if (parts.empty()) {
+        if (matchedExisting) {
+            *matchedExisting = true;
+        }
+        return ".";
+    }
+
+    std::string current = ".";
+    std::array<char, 512> nameBuf{};
+    bool allMatched = true;
+    for (std::size_t idx = 0; idx < parts.size(); ++idx) {
+        const bool isLast = (idx + 1 == parts.size());
+        const std::string_view part = parts[idx];
+        const std::string candidate = (current == ".") ? std::string(part)
+                                                       : (current + "/" + std::string(part));
+        if (!isLast || resolveLeaf) {
+            zc_zone_entry entry{};
+            if (zc_zone_stat(zone, candidate.c_str(), &entry) == ZC_OK) {
+                current = candidate;
+                continue;
+            }
+            bool found = false;
+            for (std::size_t i = 0;; ++i) {
+                zc_zone_entry child{};
+                const int st = zc_zone_readdir(zone, current.c_str(), i,
+                                               nameBuf.data(), nameBuf.size(), &child);
+                if (st != ZC_OK) {
+                    break;
+                }
+                if (equalsIgnoreCaseUtf8(nameBuf.data(), part)) {
+                    current = (current == ".") ? std::string(nameBuf.data())
+                                               : (current + "/" + std::string(nameBuf.data()));
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                allMatched = false;
+                current = candidate;
+                for (std::size_t rest = idx + 1; rest < parts.size(); ++rest) {
+                    current.push_back('/');
+                    current.append(parts[rest]);
+                }
+                break;
+            }
+        } else {
+            // Preserve caller's leaf casing for creation/rename targets, while
+            // still reporting if a case-insensitive sibling already exists.
+            if (matchedExisting) {
+                for (std::size_t i = 0;; ++i) {
+                    zc_zone_entry child{};
+                    const int st = zc_zone_readdir(zone, current.c_str(), i,
+                                                   nameBuf.data(), nameBuf.size(), &child);
+                    if (st != ZC_OK) {
+                        break;
+                    }
+                    if (equalsIgnoreCaseUtf8(nameBuf.data(), part)) {
+                        *matchedExisting = true;
+                        break;
+                    }
+                }
+            }
+            current = candidate;
+            allMatched = false;
+        }
+    }
+    if (matchedExisting && resolveLeaf) {
+        *matchedExisting = allMatched;
+    }
+    return current;
 }
 
 NTSTATUS mapZoneStatus(int status) {
@@ -110,15 +282,41 @@ NTSTATUS mapZoneStatus(int status) {
     }
 }
 
+constexpr UINT64 kFileTimeEpochDiffSeconds = 11644473600ULL;
+constexpr UINT64 kFileTimeTicksPerSecond = 10000000ULL;
+
 UINT64 unixToFileTime(INT64 seconds, INT32 nanos) {
-    constexpr UINT64 kEpochDiff = 11644473600ULL;
-    return (static_cast<UINT64>(seconds) + kEpochDiff) * 10000000ULL +
+    return (static_cast<UINT64>(seconds) + kFileTimeEpochDiffSeconds) * kFileTimeTicksPerSecond +
            static_cast<UINT64>(nanos) / 100ULL;
 }
 
-void fillFileInfo(const zc_zone_entry& entry, FSP_FSCTL_FILE_INFO* info) {
+bool fileTimeToUnix(UINT64 fileTime, INT64& seconds, INT32& nanos) {
+    if (fileTime == 0 || fileTime >= static_cast<UINT64>(-2LL)) {
+        return false;
+    }
+    constexpr UINT64 kEpochOffset = kFileTimeEpochDiffSeconds * kFileTimeTicksPerSecond;
+    if (fileTime < kEpochOffset) {
+        return false;
+    }
+    const UINT64 sinceEpoch = fileTime - kEpochOffset;
+    seconds = static_cast<INT64>(sinceEpoch / kFileTimeTicksPerSecond);
+    nanos = static_cast<INT32>((sinceEpoch % kFileTimeTicksPerSecond) * 100ULL);
+    return true;
+}
+
+UINT32 fileAttributesForEntry(const zc_zone_entry& entry, std::string_view relPath) {
+    if (entry.is_directory) {
+        return FILE_ATTRIBUTE_DIRECTORY;
+    }
+    if (isProtectedZonePath(relPath)) {
+        return FILE_ATTRIBUTE_READONLY;
+    }
+    return FILE_ATTRIBUTE_NORMAL;
+}
+
+void fillFileInfo(const zc_zone_entry& entry, FSP_FSCTL_FILE_INFO* info, std::string_view relPath = {}) {
     std::memset(info, 0, sizeof(*info));
-    info->FileAttributes = entry.is_directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    info->FileAttributes = fileAttributesForEntry(entry, relPath);
     info->FileSize = entry.is_directory ? 0 : static_cast<UINT64>(entry.size);
     info->AllocationSize = (info->FileSize + 4095ULL) & ~4095ULL;
     const UINT64 ts = unixToFileTime(entry.modified_seconds, entry.modified_nanoseconds);
@@ -129,20 +327,39 @@ void fillFileInfo(const zc_zone_entry& entry, FSP_FSCTL_FILE_INFO* info) {
     info->HardLinks = static_cast<UINT32>(entry.link_count ? entry.link_count : 1);
 }
 
+FSP_FSCTL_VOLUME_PARAMS makeWinFspVolumeParams(bool writable) {
+    FSP_FSCTL_VOLUME_PARAMS params{};
+    params.SectorSize = 512;
+    params.SectorsPerAllocationUnit = 8;
+    params.MaxComponentLength = 255;
+    params.VolumeSerialNumber = 0x5A434544;
+    params.FileInfoTimeout = 1000;
+    params.CaseSensitiveSearch = 0;
+    params.CasePreservedNames = 1;
+    params.UnicodeOnDisk = 1;
+    params.ReadOnlyVolume = writable ? 0 : 1;
+    params.PostCleanupWhenModifiedOnly = 1;
+    // Each Open/Create allocates its own OpenNode handle; pair it 1:1 with Close via UserContext2.
+    params.UmFileContextIsUserContext2 = 1;
+    wcscpy_s(params.FileSystemName, L"dezed");
+    return params;
+}
+
 struct WinFspContext {
     zc_zone_handle zone = 0;
     bool writable = false;
     std::wstring label;
     decltype(&FspFileSystemAddDirInfo) addDirInfo = nullptr;
     PSECURITY_DESCRIPTOR security = nullptr;
+    std::wstring sourceRoot;
 };
 
 struct OpenNode {
     bool isDir = false;
     zc_zone_file file = 0;
     zc_zone_dir dir = 0;
+    int openFlags = ZC_ZONE_FILE_READ;
     std::string path;
-    bool deleteOnClose = false;
 };
 
 WinFspContext* ctxOf(FSP_FILE_SYSTEM* fs) {
@@ -154,6 +371,14 @@ NTSTATUS getVolumeInfo(FSP_FILE_SYSTEM* fs, FSP_FSCTL_VOLUME_INFO* info) {
     std::memset(info, 0, sizeof(*info));
     info->TotalSize = 1024ULL * 1024ULL * 1024ULL;
     info->FreeSize = ctx->writable ? 512ULL * 1024ULL * 1024ULL : 0;
+    if (!ctx->sourceRoot.empty()) {
+        ULARGE_INTEGER freeBytes{};
+        ULARGE_INTEGER totalBytes{};
+        if (GetDiskFreeSpaceExW(ctx->sourceRoot.c_str(), &freeBytes, &totalBytes, nullptr)) {
+            info->TotalSize = totalBytes.QuadPart;
+            info->FreeSize = ctx->writable ? freeBytes.QuadPart : 0;
+        }
+    }
     const std::size_t maxChars = (sizeof(info->VolumeLabel) / sizeof(WCHAR)) - 1;
     const std::size_t copyLen = std::min(ctx->label.size(), maxChars);
     std::memcpy(info->VolumeLabel, ctx->label.data(), copyLen * sizeof(WCHAR));
@@ -180,26 +405,33 @@ NTSTATUS getSecurity(FSP_FILE_SYSTEM* fs, PVOID, PSECURITY_DESCRIPTOR security,
 
 NTSTATUS getSecurityByName(FSP_FILE_SYSTEM* fs, PWSTR fileName, PUINT32 attributes,
                            PSECURITY_DESCRIPTOR security, SIZE_T* size) {
+    auto* ctx = ctxOf(fs);
     zc_zone_entry entry{};
-    const std::string path = wideToUtf8Path(fileName);
-    const int st = zc_zone_stat(ctxOf(fs)->zone, path.c_str(), &entry);
+    const std::string path = resolveZonePath(ctx->zone, wideToUtf8Path(fileName), true);
+    const int st = zc_zone_stat(ctx->zone, path.c_str(), &entry);
     if (st != ZC_OK) {
         return mapZoneStatus(st);
     }
     if (attributes) {
-        *attributes = entry.is_directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        *attributes = fileAttributesForEntry(entry, path);
     }
     return getSecurity(fs, nullptr, security, size);
 }
 
-NTSTATUS openNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32, UINT32,
+NTSTATUS openNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32 createOptions, UINT32 grantedAccess,
                   PVOID* outCtx, FSP_FSCTL_FILE_INFO* info) {
     auto* ctx = ctxOf(fs);
-    const std::string path = wideToUtf8Path(fileName);
+    const std::string path = resolveZonePath(ctx->zone, wideToUtf8Path(fileName), true);
     zc_zone_entry entry{};
     int st = zc_zone_stat(ctx->zone, path.c_str(), &entry);
     if (st != ZC_OK) {
         return mapZoneStatus(st);
+    }
+    if (entry.is_directory && (createOptions & FILE_NON_DIRECTORY_FILE) != 0) {
+        return STATUS_FILE_IS_A_DIRECTORY;
+    }
+    if (!entry.is_directory && (createOptions & FILE_DIRECTORY_FILE) != 0) {
+        return STATUS_NOT_A_DIRECTORY;
     }
     auto* node = new OpenNode();
     node->isDir = entry.is_directory != 0;
@@ -207,14 +439,15 @@ NTSTATUS openNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32, UINT32,
     if (node->isDir) {
         st = zc_zone_dir_open(ctx->zone, path.c_str(), &node->dir);
     } else {
-        const int flags = ctx->writable ? (ZC_ZONE_FILE_READ | ZC_ZONE_FILE_WRITE) : ZC_ZONE_FILE_READ;
-        st = zc_zone_file_open_flags(ctx->zone, path.c_str(), flags, &node->file);
+        const bool wantWrite = ctx->writable && wantsFileWrite(createOptions, grantedAccess);
+        node->openFlags = wantWrite ? (ZC_ZONE_FILE_READ | ZC_ZONE_FILE_WRITE) : ZC_ZONE_FILE_READ;
+        st = zc_zone_file_open_flags(ctx->zone, path.c_str(), node->openFlags, &node->file);
     }
     if (st != ZC_OK) {
         delete node;
         return mapZoneStatus(st);
     }
-    fillFileInfo(entry, info);
+    fillFileInfo(entry, info, path);
     *outCtx = node;
     return STATUS_SUCCESS;
 }
@@ -226,7 +459,14 @@ NTSTATUS createNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32 createOptions, U
     if (!ctx->writable) {
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
-    const std::string path = wideToUtf8Path(fileName);
+    bool siblingExists = false;
+    const std::string path = resolveZonePath(ctx->zone, wideToUtf8Path(fileName), false, &siblingExists);
+    if (siblingExists) {
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    if (isProtectedZonePath(path)) {
+        return STATUS_ACCESS_DENIED;
+    }
     if ((createOptions & FILE_DIRECTORY_FILE) != 0) {
         const int st = zc_zone_mkdir(ctx->zone, path.c_str());
         if (st != ZC_OK) {
@@ -247,8 +487,9 @@ NTSTATUS createNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32 createOptions, U
     auto* node = new OpenNode();
     node->isDir = false;
     node->file = file;
+    node->openFlags = ZC_ZONE_FILE_READ | ZC_ZONE_FILE_WRITE;
     node->path = path;
-    fillFileInfo(entry, info);
+    fillFileInfo(entry, info, path);
     *outCtx = node;
     return STATUS_SUCCESS;
 }
@@ -270,6 +511,12 @@ VOID closeNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx) {
 NTSTATUS readNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PVOID buffer, UINT64 offset,
                   ULONG length, PULONG bytesRead) {
     auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node || node->isDir) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if (node->file == 0) {
+        return STATUS_FILE_DELETED;
+    }
     std::size_t count = 0;
     const int st = zc_zone_read(ctxOf(fs)->zone, node->file, static_cast<int64_t>(offset),
                                 buffer, length, &count);
@@ -288,23 +535,62 @@ NTSTATUS writeNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PVOID buffer, UINT64 offs
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
     auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node || node->isDir) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if (node->file == 0) {
+        return STATUS_FILE_DELETED;
+    }
     int64_t targetOffset = static_cast<int64_t>(offset);
+    ULONG effectiveLength = length;
     if (writeToEnd || constrainedIo) {
         zc_zone_entry cur{};
-        if (zc_zone_file_stat(ctx->zone, node->file, &cur) == ZC_OK && writeToEnd) {
+        const int statSt = zc_zone_file_stat(ctx->zone, node->file, &cur);
+        if (statSt != ZC_OK) {
+            return mapZoneStatus(statSt);
+        }
+        if (constrainedIo) {
+            if (offset >= static_cast<UINT64>(cur.size)) {
+                *bytesWritten = 0;
+                fillFileInfo(cur, info, node->path);
+                return STATUS_SUCCESS;
+            }
+            const UINT64 remaining = static_cast<UINT64>(cur.size) - offset;
+            if (effectiveLength > remaining) {
+                effectiveLength = static_cast<ULONG>(remaining);
+            }
+        } else if (writeToEnd) {
             targetOffset = cur.size;
         }
     }
     std::size_t written = 0;
-    const int st = zc_zone_write(ctx->zone, node->file, targetOffset, buffer, length, &written);
+    const int st = zc_zone_write(ctx->zone, node->file, targetOffset, buffer, effectiveLength, &written);
     if (st != ZC_OK) {
         return mapZoneStatus(st);
     }
     *bytesWritten = static_cast<ULONG>(written);
     zc_zone_entry entry{};
     if (zc_zone_file_stat(ctx->zone, node->file, &entry) == ZC_OK) {
-        fillFileInfo(entry, info);
+        fillFileInfo(entry, info, node->path);
     }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS getFileInfo(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, FSP_FSCTL_FILE_INFO* info) {
+    auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if (!node->isDir && node->file == 0) {
+        return STATUS_FILE_DELETED;
+    }
+    zc_zone_entry entry{};
+    const int st = node->isDir ? zc_zone_stat(ctxOf(fs)->zone, node->path.c_str(), &entry)
+                               : zc_zone_file_stat(ctxOf(fs)->zone, node->file, &entry);
+    if (st != ZC_OK) {
+        return mapZoneStatus(st);
+    }
+    fillFileInfo(entry, info, node->path);
     return STATUS_SUCCESS;
 }
 
@@ -315,38 +601,71 @@ NTSTATUS flushNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, FSP_FSCTL_FILE_INFO* info
     }
     auto* node = static_cast<OpenNode*>(nodeCtx);
     if (node->isDir) {
-        return STATUS_SUCCESS;
+        return getFileInfo(fs, nodeCtx, info);
+    }
+    if (node->file == 0) {
+        return STATUS_FILE_DELETED;
     }
     const int st = zc_zone_file_sync(ctx->zone, node->file);
     if (st != ZC_OK) {
         return mapZoneStatus(st);
     }
-    zc_zone_entry entry{};
-    if (zc_zone_file_stat(ctx->zone, node->file, &entry) == ZC_OK) {
-        fillFileInfo(entry, info);
-    }
-    return STATUS_SUCCESS;
+    return getFileInfo(fs, nodeCtx, info);
 }
 
-NTSTATUS getFileInfo(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, FSP_FSCTL_FILE_INFO* info) {
-    auto* node = static_cast<OpenNode*>(nodeCtx);
-    zc_zone_entry entry{};
-    const int st = node->isDir ? zc_zone_stat(ctxOf(fs)->zone, node->path.c_str(), &entry)
-                               : zc_zone_file_stat(ctxOf(fs)->zone, node->file, &entry);
-    if (st != ZC_OK) {
-        return mapZoneStatus(st);
+NTSTATUS setBasicInfo(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT32,
+                      UINT64, UINT64, UINT64 lastWriteTime, UINT64,
+                      FSP_FSCTL_FILE_INFO* info) {
+    auto* ctx = ctxOf(fs);
+    if (!ctx->writable) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
     }
-    fillFileInfo(entry, info);
-    return STATUS_SUCCESS;
+    auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if (!node->isDir && node->file == 0) {
+        return STATUS_FILE_DELETED;
+    }
+    INT64 sec = 0;
+    INT32 nsec = 0;
+    if (fileTimeToUnix(lastWriteTime, sec, nsec)) {
+        const int st = zc_zone_set_times(ctx->zone, node->path.c_str(), sec, nsec);
+        if (st != ZC_OK) {
+            return mapZoneStatus(st);
+        }
+    }
+    return getFileInfo(fs, nodeCtx, info);
 }
 
 NTSTATUS setFileSize(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT64 newSize, BOOLEAN setAlloc,
                      FSP_FSCTL_FILE_INFO* info) {
-    if (setAlloc) {
-        return getFileInfo(fs, nodeCtx, info);
+    auto* ctx = ctxOf(fs);
+    if (!ctx->writable) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
     }
     auto* node = static_cast<OpenNode*>(nodeCtx);
-    const int st = zc_zone_file_truncate(ctxOf(fs)->zone, node->file, static_cast<int64_t>(newSize));
+    if (!node || node->isDir) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if (node->file == 0) {
+        return STATUS_FILE_DELETED;
+    }
+    if (setAlloc) {
+        zc_zone_entry cur{};
+        const int statSt = zc_zone_file_stat(ctx->zone, node->file, &cur);
+        if (statSt != ZC_OK) {
+            return mapZoneStatus(statSt);
+        }
+        if (newSize < static_cast<UINT64>(cur.size)) {
+            const int st = zc_zone_file_truncate(ctx->zone, node->file, static_cast<int64_t>(newSize));
+            if (st != ZC_OK) {
+                return mapZoneStatus(st);
+            }
+        }
+        return getFileInfo(fs, nodeCtx, info);
+    }
+    const int st = zc_zone_file_truncate(ctx->zone, node->file, static_cast<int64_t>(newSize));
     if (st != ZC_OK) {
         return mapZoneStatus(st);
     }
@@ -359,8 +678,14 @@ NTSTATUS overwriteNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT32, BOOLEAN,
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
     auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node) {
+        return STATUS_INVALID_HANDLE;
+    }
     if (node->isDir) {
         return STATUS_FILE_IS_A_DIRECTORY;
+    }
+    if (node->file == 0) {
+        return STATUS_FILE_DELETED;
     }
     // Overwrite opens an existing file with empty contents. AllocationSize is
     // a reservation hint, not the new end of file.
@@ -368,30 +693,109 @@ NTSTATUS overwriteNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT32, BOOLEAN,
     return st == ZC_OK ? getFileInfo(fs, nodeCtx, info) : mapZoneStatus(st);
 }
 
-NTSTATUS renameNode(FSP_FILE_SYSTEM* fs, PVOID, PWSTR oldName, PWSTR newName, BOOLEAN replaceIfExists) {
-    const std::string oldPath = wideToUtf8Path(oldName);
-    const std::string newPath = wideToUtf8Path(newName);
-    const int flags = replaceIfExists ? 0 : ZC_ZONE_RENAME_NOREPLACE;
-    return mapZoneStatus(zc_zone_rename(ctxOf(fs)->zone, oldPath.c_str(), newPath.c_str(), flags));
-}
-
-NTSTATUS canDelete(FSP_FILE_SYSTEM* fs, PVOID, PWSTR fileName) {
-    if (!ctxOf(fs)->writable) {
+NTSTATUS renameNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR oldName, PWSTR newName,
+                    BOOLEAN replaceIfExists) {
+    auto* ctx = ctxOf(fs);
+    if (!ctx->writable) {
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
-    zc_zone_entry entry{};
-    const std::string path = wideToUtf8Path(fileName);
-    const int st = zc_zone_stat(ctxOf(fs)->zone, path.c_str(), &entry);
+    auto* node = static_cast<OpenNode*>(nodeCtx);
+    const std::string oldPath = (node && !node->path.empty())
+                                    ? node->path
+                                    : resolveZonePath(ctx->zone, wideToUtf8Path(oldName), true);
+    bool targetExists = false;
+    const std::string newPath = resolveZonePath(ctx->zone, wideToUtf8Path(newName), false, &targetExists);
+    const bool caseOnly = equalsIgnoreCaseUtf8(oldPath, newPath);
+    if (targetExists && !caseOnly && !replaceIfExists) {
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+
+    // Release our open handle on the source file before renaming on Windows so
+    // the backing rename (and short-file unlink) cannot be blocked by our handle.
+    const bool hadOpenFile = (node && !node->isDir && node->file != 0);
+    if (hadOpenFile) {
+        zc_zone_file_close(ctx->zone, node->file);
+        node->file = 0;
+    }
+
+    const int flags = replaceIfExists ? 0 : ZC_ZONE_RENAME_NOREPLACE;
+    int st = ZC_OK;
+    if (targetExists && !caseOnly && replaceIfExists) {
+        const std::string existingTarget = resolveZonePath(ctx->zone, newPath, true);
+        st = zc_zone_rename(ctx->zone, oldPath.c_str(), existingTarget.c_str(), flags);
+        if (st == ZC_OK && existingTarget != newPath) {
+            st = zc_zone_rename(ctx->zone, existingTarget.c_str(), newPath.c_str(), 0);
+        }
+    } else {
+        st = zc_zone_rename(ctx->zone, oldPath.c_str(), newPath.c_str(), flags);
+    }
+
+    if (st == ZC_OK) {
+        if (node) {
+            node->path = newPath;
+            if (hadOpenFile) {
+                (void)zc_zone_file_open_flags(ctx->zone, newPath.c_str(), node->openFlags, &node->file);
+            }
+        }
+        return STATUS_SUCCESS;
+    }
+
+    if (hadOpenFile) {
+        (void)zc_zone_file_open_flags(ctx->zone, oldPath.c_str(), node->openFlags, &node->file);
+    }
     return mapZoneStatus(st);
+}
+
+NTSTATUS canDelete(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR fileName) {
+    auto* ctx = ctxOf(fs);
+    if (!ctx->writable) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    auto* node = static_cast<OpenNode*>(nodeCtx);
+    const std::string path = (node && !node->path.empty())
+                                 ? node->path
+                                 : resolveZonePath(ctx->zone, wideToUtf8Path(fileName), true);
+    if (path == "." || isProtectedZonePath(path)) {
+        return STATUS_ACCESS_DENIED;
+    }
+    zc_zone_entry entry{};
+    const int st = zc_zone_stat(ctx->zone, path.c_str(), &entry);
+    if (st != ZC_OK) {
+        return mapZoneStatus(st);
+    }
+    if (entry.is_directory) {
+        std::array<char, 512> nameBuf{};
+        zc_zone_entry child{};
+        const int childSt = zc_zone_readdir(ctx->zone, path.c_str(), 0,
+                                            nameBuf.data(), nameBuf.size(), &child);
+        if (childSt == ZC_OK) {
+            return STATUS_DIRECTORY_NOT_EMPTY;
+        }
+        if (childSt != ZC_ZONE_END) {
+            return mapZoneStatus(childSt);
+        }
+    }
+    return STATUS_SUCCESS;
 }
 
 VOID cleanupNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR, ULONG flags) {
     auto* ctx = ctxOf(fs);
     auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (!node) {
+        return;
+    }
     if ((flags & FspCleanupDelete) != 0 && ctx->writable) {
         if (node->isDir) {
+            if (node->dir != 0) {
+                zc_zone_dir_close(ctx->zone, node->dir);
+                node->dir = 0;
+            }
             zc_zone_rmdir(ctx->zone, node->path.c_str());
         } else {
+            if (node->file != 0) {
+                zc_zone_file_close(ctx->zone, node->file);
+                node->file = 0;
+            }
             zc_zone_unlink(ctx->zone, node->path.c_str());
         }
     }
@@ -401,10 +805,23 @@ NTSTATUS readDirectory(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR, PWSTR marker,
                        PVOID buffer, ULONG length, PULONG bytesTransferred) {
     auto* ctx = ctxOf(fs);
     auto* node = static_cast<OpenNode*>(nodeCtx);
-    std::array<char, 512> nameBuf{};
+    if (!node || !node->isDir) {
+        return STATUS_NOT_A_DIRECTORY;
+    }
     *bytesTransferred = 0;
+    const bool pastMarkerInit = (marker == nullptr || marker[0] == L'\0');
+    if (pastMarkerInit) {
+        zc_zone_dir freshDir = 0;
+        if (zc_zone_dir_open(ctx->zone, node->path.c_str(), &freshDir) == ZC_OK) {
+            if (node->dir != 0) {
+                zc_zone_dir_close(ctx->zone, node->dir);
+            }
+            node->dir = freshDir;
+        }
+    }
+    std::array<char, 512> nameBuf{};
     std::array<BYTE, sizeof(FSP_FSCTL_DIR_INFO) + 512 * sizeof(WCHAR)> dirEntryBuf{};
-    bool pastMarker = (marker == nullptr || marker[0] == L'\0');
+    bool pastMarker = pastMarkerInit;
     const std::wstring markerW = marker ? marker : L"";
     for (std::size_t i = 0;; ++i) {
         zc_zone_entry entry{};
@@ -422,10 +839,13 @@ NTSTATUS readDirectory(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR, PWSTR marker,
             }
             continue;
         }
+        const std::string childPath = (node->path == ".")
+                                          ? std::string(nameBuf.data())
+                                          : (node->path + "/" + std::string(nameBuf.data()));
         auto* dirInfo = reinterpret_cast<FSP_FSCTL_DIR_INFO*>(dirEntryBuf.data());
         std::memset(dirInfo, 0, sizeof(*dirInfo));
         dirInfo->Size = static_cast<UINT16>(sizeof(FSP_FSCTL_DIR_INFO) + wideName.size() * sizeof(WCHAR));
-        fillFileInfo(entry, &dirInfo->FileInfo);
+        fillFileInfo(entry, &dirInfo->FileInfo, childPath);
         std::memcpy(dirInfo->FileNameBuf, wideName.data(), wideName.size() * sizeof(WCHAR));
         if (!ctx->addDirInfo(dirInfo, buffer, length, bytesTransferred)) {
             return STATUS_SUCCESS;
@@ -448,6 +868,7 @@ FSP_FILE_SYSTEM_INTERFACE makeWinFspInterface() {
     iface.Write = writeNode;
     iface.Flush = flushNode;
     iface.GetFileInfo = getFileInfo;
+    iface.SetBasicInfo = setBasicInfo;
     iface.SetFileSize = setFileSize;
     iface.Rename = renameNode;
     iface.CanDelete = canDelete;
@@ -508,7 +929,8 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     if (!options.writable) {
         label += " (Read-Only)";
     }
-    WinFspContext ctx{zone, options.writable, utf8ToWide(label), pAddDirInfo};
+    WinFspContext ctx{zone, options.writable, utf8ToWide(label), pAddDirInfo, nullptr,
+                      utf8ToWide(options.sourceRoot)};
 
     // This per-user mount has one fixed descriptor for all entries. Restrict it
     // to the current user and SYSTEM; ZoneCentral does not store Windows ACLs.
@@ -543,19 +965,7 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
         ~SecurityGuard() { LocalFree(value); }
     } securityGuard{ctx.security};
 
-    FSP_FSCTL_VOLUME_PARAMS params{};
-    params.SectorSize = 512;
-    params.SectorsPerAllocationUnit = 8;
-    params.MaxComponentLength = 255;
-    params.VolumeSerialNumber = 0x5A434544;
-    params.FileInfoTimeout = 1000;
-    params.CaseSensitiveSearch = 0;
-    params.CasePreservedNames = 1;
-    params.UnicodeOnDisk = 1;
-    params.ReadOnlyVolume = options.writable ? 0 : 1;
-    params.PostCleanupWhenModifiedOnly = 1;
-    wcscpy_s(params.FileSystemName, L"dezed");
-
+    const FSP_FSCTL_VOLUME_PARAMS params = makeWinFspVolumeParams(options.writable);
     auto iface = makeWinFspInterface();
 
     FSP_FILE_SYSTEM* fs = nullptr;
