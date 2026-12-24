@@ -79,6 +79,32 @@ dezed --source /path/to/zone --zaf Test.zaf --no-session --output /path/to/expor
 | `-r`          | `--redact`                     | Hide the creator, timestamp, and recipient names in the info report.     |
 | `-h`          | `--help`                       | Show usage and exit.                                                     |
 
+### Mount a ZoneCentral folder on Linux
+
+Build with FUSE 3 support on Ubuntu.
+
+```sh
+sudo apt install fuse3 libfuse3-dev pkg-config
+cmake -S . -B build/linux-fuse -DCMAKE_BUILD_TYPE=Release -DDEZED_FUSE=ON
+cmake --build build/linux-fuse --parallel
+```
+
+Start `dezed` as the desktop user who will read the files. With `--mount` alone, it mounts under `~/ZoneCentral Mounts/` using the source folder's name, with an underscore in place of any leading dot. GNOME Files (Nautilus) picks up the mount as a location in its sidebar.
+
+```sh
+./build/linux-fuse/dezed --source /path/to/zone --mount
+```
+
+Like zone export, the mount searches directly inside the source folder for matching ZAF files when you omit `--zaf`. Enter the password once at the hidden prompt. To choose a particular access file, pass `--zaf Test.zaf`. To choose a mount location, pass `--mount DIR` with an existing empty directory outside the source tree. Use a non-hidden directory under your home directory for Nautilus sidebar visibility.
+
+The foreground mount exposes a read-only view to the mounting user. It validates the zone control seal at startup and decrypts file ranges as applications read them. Linux can cache decrypted pages for ordinary reads and read-only memory mapping. Keep the backing zone stable until unmounting, and remount to pick up any changes.
+
+To unmount, press Ctrl+C in the mount's terminal or run the following from another terminal.
+
+```sh
+fusermount3 -u "$HOME/ZoneCentral Mounts/zone"
+```
+
 ### Password input
 
 Omit `--password` to reuse a session password or enter one at the hidden terminal prompt. Both input methods accept up to 1,024 UTF-8 bytes. Quote a command-line password so the shell passes it as one argument. One enclosing pair of square brackets is stripped, so use an extra pair when both outer brackets are part of the password.
@@ -148,11 +174,17 @@ int status = zc_extract((zc_extract_request){archive, password, password_length,
 
 Call `zc_zaf_prepare` to obtain the key-file scope and check an optional archive or zone match. Pass the ZAF path and its password in `zc_zaf_request` to `zc_extract_with_zaf`. The optional scope binds extraction to the same ZAF identity. For zones, `zc_info_with_zaf` checks the public recipient and reports control metadata. `zc_zaf_verify` checks a password for session setup and `zc_zaf_info` reads key-file metadata.
 
+Call `zc_zone_open` with a ZAF request to open a read-only zone. Use `zc_zone_stat` and `zc_zone_readdir` to browse the directory index, and `zc_zone_file_open` and `zc_zone_read` to read file ranges. Close individual files with `zc_zone_file_close` and release the zone with `zc_zone_close`.
+
 The core uses a BSD-3-Clause fork of `go-fde/zed` for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
 
 ## Verify
 
 Run `go -C libs/zc_core test ./...` for the zone parser and export tests. For the CLI tests, run `ctest --test-dir build/linux --output-on-failure`. On Unix, the extraction and session tests use Python 3.9+ and local test data. CTest reports a skip when the required test data is missing. Optional ZoneCentral test data covers redacted inspection and authenticated export. The session test uses a private runtime directory and needs permission to create Unix sockets. To build with sanitizers on Linux, configure a separate build directory with `-DDEZED_SANITIZERS=ON`.
+
+Run `ctest --test-dir build/linux-fuse -R cli_mount --output-on-failure` for the FUSE integration test. Live mounting requires access to `/dev/fuse`, `fusermount3`, and disposable ZoneCentral test data.
+
+Use `go -C libs/zc_core test -run '^$' -bench BenchmarkZoneReads -benchmem` to measure streaming export, sequential range reads, and random range reads on an in-memory test file.
 
 ## Clean-room implementation
 

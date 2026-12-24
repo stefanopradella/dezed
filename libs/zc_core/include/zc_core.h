@@ -2,6 +2,7 @@
 #define ZC_CORE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +23,14 @@ enum {
     ZC_ZONE_AUTHENTICATION_ERROR,
     ZC_ZONE_OUTPUT_OVERLAP,
     ZC_ZONE_SHORT_CHUNK, /* Retained for source compatibility. */
+    ZC_ZONE_NOT_FOUND,
+    ZC_ZONE_NOT_DIRECTORY,
+    ZC_ZONE_IS_DIRECTORY,
+    ZC_ZONE_END,
+    ZC_ZONE_STALE,
+    ZC_ZONE_BAD_HANDLE,
+    ZC_ZONE_NAME_TOO_LONG,
+    ZC_ZONE_ACCESS_DENIED,
 };
 
 typedef struct {
@@ -82,6 +91,44 @@ int zc_extract_with_zaf_options(zc_zaf_request request, int overwrite);
 int zc_info_with_zaf(zc_zaf_request request, int redact, char **report);
 int zc_zaf_verify(zc_zaf_request request);
 int zc_zaf_info(zc_zaf_request request, int redact, char **report);
+
+typedef uint64_t zc_zone_handle;
+typedef uint64_t zc_zone_file;
+typedef const char *zc_zone_path;
+
+typedef struct {
+    int64_t size;
+    int64_t modified_seconds;
+    uint64_t link_count;
+    int32_t modified_nanoseconds;
+    int is_directory;
+} zc_zone_entry;
+
+/* Open a ZoneCentral directory for read-only access, using the ZAF request's
+ * source, identity and password. output_directory is unused. The view uses the
+ * entries present at open time. Keep the source stable until zc_zone_close.
+ * Paths within the view are relative, use '/' separators, and use '.' for root.
+ * Handles are process-local. Zero is invalid. Open functions zero their out
+ * handle on failure; closing a zone also closes its remaining files.
+ */
+int zc_zone_open(zc_zaf_request request, zc_zone_handle *zone);
+int zc_zone_close(zc_zone_handle zone);
+int zc_zone_stat(zc_zone_handle zone, zc_zone_path path, zc_zone_entry *entry);
+
+/* Get one child at a zero-based index. The NUL-terminated basename is written
+ * into the caller's buffer. Returns ZC_ZONE_END after the final child.
+ */
+int zc_zone_readdir(zc_zone_handle zone, zc_zone_path directory, size_t index,
+                    char *name, size_t capacity, zc_zone_entry *entry);
+int zc_zone_file_open(zc_zone_handle zone, zc_zone_path path, zc_zone_file *file);
+int zc_zone_file_close(zc_zone_handle zone, zc_zone_file file);
+
+/* Read up to capacity bytes into the caller's buffer. A successful short read
+ * denotes EOF. On error bytes_read is zero and the buffer must be discarded.
+ * Concurrent positional reads, including on the same file, are supported.
+ */
+int zc_zone_read(zc_zone_handle zone, zc_zone_file file, int64_t offset,
+                void *output, size_t capacity, size_t *bytes_read);
 
 #ifdef __cplusplus
 }

@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(dezed LANGUAGES C CXX)
 
 option(DEZED_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(DEZED_FUSE "Enable the Linux read-only ZoneCentral mount" OFF)
 find_program(GO_EXECUTABLE go REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -29,6 +30,7 @@ add_custom_command(
             "${GO_EXECUTABLE}" build ${go_build_options} -o "${core_archive}" .
     DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go"
             "${core_source}/zone.go" "${core_source}/zone_extract.go" "${core_source}/include/zc_core.h"
+            "${core_source}/zone_mount.go" "${core_source}/zone_read.go"
             "${core_source}/zone_read_unix.go" "${core_source}/zone_read_other.go"
             "${core_source}/go.mod" "${core_source}/go.sum"
     WORKING_DIRECTORY "${core_source}"
@@ -47,6 +49,17 @@ endif()
 add_executable(dezed apps/zc_cli/main.cpp apps/zc_cli/session.cpp)
 target_compile_features(dezed PRIVATE cxx_std_20)
 target_link_libraries(dezed PRIVATE zc_core Threads::Threads)
+if(DEZED_FUSE)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "DEZED_FUSE requires Linux")
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FUSE3 REQUIRED IMPORTED_TARGET fuse3>=3.2)
+    target_sources(dezed PRIVATE apps/zc_fs/fuse_mount.cpp)
+    target_include_directories(dezed PRIVATE apps/zc_fs)
+    target_compile_definitions(dezed PRIVATE DEZED_FUSE)
+    target_link_libraries(dezed PRIVATE PkgConfig::FUSE3)
+endif()
 if(WIN32)
     target_sources(dezed PRIVATE apps/zc_cli/session_ipc_win.cpp)
     target_link_libraries(dezed PRIVATE advapi32 user32)
@@ -81,6 +94,13 @@ if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
                         "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
             set_tests_properties(cli_session PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
                 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+            if(DEZED_FUSE)
+                add_test(NAME cli_mount
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/mount.py"
+                            "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+                set_tests_properties(cli_mount PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+                    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+            endif()
         endif()
     endif()
 endif()

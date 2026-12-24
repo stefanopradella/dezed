@@ -6,6 +6,7 @@ import "C"
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -165,25 +166,36 @@ func inspectZoneWithZAF(path string, zafPath *C.char) (zoneControl, C.int) {
 	return control, archiveError(control.matchZAF(keyFile.Info().PublicKey))
 }
 
-func extractZoneWithZAF(request C.zc_zaf_request, path, destination string, overwrite bool) C.int {
+func openAuthenticatedZone(request C.zc_zaf_request, path string) (*os.Root, zoneControl, cipher.Block, C.int) {
 	root, err := openZoneRoot(path)
 	if err != nil {
-		return C.ZC_INPUT_ERROR
+		return nil, zoneControl{}, nil, C.ZC_INPUT_ERROR
 	}
-	defer root.Close()
 	control, err := readZoneControlAt(root)
 	if err != nil {
-		return archiveError(err)
+		root.Close()
+		return nil, zoneControl{}, nil, archiveError(err)
 	}
 	key, status := unlockZAF(request, &control)
 	if status != C.ZC_OK {
-		return status
+		root.Close()
+		return nil, zoneControl{}, nil, status
 	}
 	block, status := authenticateZone(control, key)
 	clearPrivateKey(key)
 	if status != C.ZC_OK {
+		root.Close()
+		return nil, zoneControl{}, nil, status
+	}
+	return root, control, block, C.ZC_OK
+}
+
+func extractZoneWithZAF(request C.zc_zaf_request, path, destination string, overwrite bool) C.int {
+	root, control, block, status := openAuthenticatedZone(request, path)
+	if status != C.ZC_OK {
 		return status
 	}
+	defer root.Close()
 	return exportZone(root, control, block, destination, overwrite)
 }
 

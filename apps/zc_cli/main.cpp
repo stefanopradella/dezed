@@ -3,6 +3,10 @@
 #include "session_protocol.hpp"
 #include "zc_core.h"
 
+#ifdef DEZED_FUSE
+#include "fuse_mount.hpp"
+#endif
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -388,13 +392,20 @@ int usage(bool help) {
            << "       dezed --zaf-info FILE [-r]\n"
            << "       dezed --unlock [--zaf FILE] [--ttl DURATION] [-p PASSWORD]\n"
            << "       dezed --lock\n"
-           << "       dezed --session-status\n\n"
+           << "       dezed --session-status\n"
+#ifdef DEZED_FUSE
+           << "       dezed --source ZONE [--zaf FILE] --mount [DIR]\n"
+#endif
+           << '\n'
            << "  -i, --info               Show archive properties or inspect zone metadata\n"
            << "  -k, --keyfile FILE       Use a ZAF identity for an archive or zone (alias --zaf)\n"
            << "      --zaf-info FILE      Show ZAF properties without a password\n"
            << "      --source PATH        Select an archive or ZoneCentral zone root\n"
            << "  -p, --password PASSWORD  Supply a password for automation, optionally as '[PASSWORD]'\n"
            << "  -o, --output DIR         Extract into DIR (default is the current directory)\n"
+#ifdef DEZED_FUSE
+           << "      --mount [DIR]        Mount read-only under ~/ZoneCentral Mounts or at DIR\n"
+#endif
            << "      --force              Overwrite existing files at extracted paths\n"
            << "  -r, --redact             Hide identifying details in the info report\n"
            << "  -h, --help               Show this help\n\n"
@@ -460,8 +471,9 @@ bool retryZoneZaf(int status) {
            status == ZC_WRONG_PASSWORD || status == ZC_ZONE_AUTHENTICATION_ERROR;
 }
 
-int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* source, const char* destination,
-                      ArgumentCharacter* passwordArgument, bool overwrite, const SessionOptions& options) {
+template <typename Operation>
+int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* source,
+                      ArgumentCharacter* passwordArgument, const SessionOptions& options, Operation perform) {
     std::vector<ZoneZaf> keys;
     int preparationError = ZC_OK;
     std::error_code error;
@@ -488,7 +500,7 @@ int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* sourc
         auto keyPath = path.native();
 #endif
         ZoneZaf key{std::move(keyPath)};
-        const zc_zaf_request request{source, key.path.c_str(), nullptr, 0, nullptr, destination};
+        const zc_zaf_request request{source, key.path.c_str(), nullptr, 0, nullptr, nullptr};
         const int status = zc_zaf_prepare(request, key.scope.data());
         if (status == ZC_OK) {
             keys.push_back(std::move(key));
@@ -526,8 +538,8 @@ int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* sourc
                 }
             }
             const zc_zaf_request request{source, key.path.c_str(), password.data.data(), password.size,
-                                         key.scope.data(), destination};
-            const int status = zc_extract_with_zaf_options(request, overwrite);
+                                         key.scope.data(), nullptr};
+            const int status = perform(request);
             if (status == ZC_OK && !cached && !options.disabled &&
                 (passwordArgument == nullptr || options.cacheArgument) &&
                 session::put(password, options.idleSeconds, key.scope) != session::Result::ok) {
@@ -557,6 +569,51 @@ int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* sourc
     return archiveResult(tryKeys(false), nullptr, true);
 }
 
+#ifdef DEZED_FUSE
+int mountZone(const char* source, const char* zaf, const char* requestedMountPoint) {
+    std::filesystem::path mountPoint;
+    if (requestedMountPoint != nullptr && !validateFuseMountPoint(source, requestedMountPoint, mountPoint)) {
+        return EXIT_FAILURE;
+    }
+
+    zc_zone_handle zone = 0;
+    if (zaf == nullptr) {
+        const int result = runDiscoveredZone(source, source, nullptr, SessionOptions{.disabled = true},
+                                             [&](zc_zaf_request request) { return zc_zone_open(request, &zone); });
+        if (result != EXIT_SUCCESS) {
+            return result;
+        }
+    } else {
+        std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
+        zc_zaf_request request{source, zaf, nullptr, 0, nullptr, nullptr};
+        const int status = zc_zaf_prepare(request, identity.data());
+        if (status != ZC_OK) {
+            return archiveResult(status, nullptr, true);
+        }
+        PasswordBuffer<char> password;
+        if (!getInputPassword(nullptr, password, true)) {
+            return EXIT_FAILURE;
+        }
+        request.scope = identity.data();
+        request.password = password.data.data();
+        request.password_length = password.size;
+        const int openStatus = zc_zone_open(request, &zone);
+        if (openStatus != ZC_OK) {
+            return archiveResult(openStatus, nullptr, true);
+        }
+    }
+    int result = EXIT_FAILURE;
+    if (requestedMountPoint != nullptr || createDefaultFuseMountPoint(source, mountPoint)) {
+        result = runFuseMount(zone, source, mountPoint);
+    }
+    if (zc_zone_close(zone) != ZC_OK) {
+        std::cerr << "dezed: could not close the zone\n";
+        return EXIT_FAILURE;
+    }
+    return result;
+}
+#endif
+
 int run(int argc, ArgumentCharacter** argv) {
     const auto matches = [](Argument arg, std::string_view option) {
         return std::ranges::equal(arg, option);
@@ -567,11 +624,13 @@ int run(int argc, ArgumentCharacter** argv) {
 
     ArgumentCharacter* sourcePath = nullptr;
     ArgumentCharacter* outputDirectory = nullptr;
+    ArgumentCharacter* mountPoint = nullptr;
     ArgumentCharacter* passwordArgument = nullptr;
     ArgumentCharacter* zafPath = nullptr;
     ArgumentCharacter* zafInfoPath = nullptr;
     ArgumentCharacter* ttlArgument = nullptr;
     bool parseOptions = true;
+    bool mountRequested = false;
     bool showInfo = false;
     bool redact = false;
     bool overwrite = false;
@@ -640,6 +699,15 @@ int run(int argc, ArgumentCharacter** argv) {
                 target = &sourcePath;
             } else if (matches(option, "--output") || matches(option, "-o")) {
                 target = &outputDirectory;
+            } else if (matches(option, "--mount")) {
+                if (mountRequested) {
+                    return usage(false);
+                }
+                mountRequested = true;
+                if (separator == Argument::npos && (i + 1 == argc || argv[i + 1][0] == '-')) {
+                    continue;
+                }
+                target = &mountPoint;
             } else if (matches(option, "--zaf") || matches(option, "--keyfile") || matches(option, "-k")) {
                 target = &zafPath;
             } else if (matches(option, "--zaf-info")) {
@@ -670,6 +738,27 @@ int run(int argc, ArgumentCharacter** argv) {
             }
             sourcePath = argv[i];
         }
+    }
+    if (mountRequested) {
+#ifdef DEZED_FUSE
+        if (sourcePath == nullptr || outputDirectory != nullptr ||
+            passwordArgument != nullptr || zafInfoPath != nullptr || ttlArgument != nullptr ||
+            showInfo || redact || overwrite || cacheArgument || command != SessionCommand::none) {
+            return usage(false);
+        }
+        bool zone = false;
+        if (checkSource(sourcePath, zone) != EXIT_SUCCESS) {
+            return EXIT_FAILURE;
+        }
+        if (!zone) {
+            std::cerr << "dezed: --mount requires a ZoneCentral source directory\n";
+            return EXIT_FAILURE;
+        }
+        return mountZone(sourcePath, zafPath, mountPoint);
+#else
+        std::cerr << "dezed: --mount requires a Linux build with DEZED_FUSE=ON\n";
+        return EXIT_FAILURE;
+#endif
     }
     const char* disableVariable = std::getenv("DEZED_NO_SESSION");
     const bool disabled = noSession || (disableVariable != nullptr && std::string_view(disableVariable) == "1");
@@ -743,7 +832,10 @@ int run(int argc, ArgumentCharacter** argv) {
         return inspectZone(source, zaf, redact);
     }
     if (zone && zaf == nullptr) {
-        return runDiscoveredZone(sourcePath, source, destination, passwordArgument, overwrite, options);
+        return runDiscoveredZone(sourcePath, source, passwordArgument, options, [&](zc_zaf_request request) {
+            request.output_directory = destination;
+            return zc_extract_with_zaf_options(request, overwrite);
+        });
     }
     return runSource(source, destination, zaf, passwordArgument, showInfo, redact, overwrite, options, zone);
 }

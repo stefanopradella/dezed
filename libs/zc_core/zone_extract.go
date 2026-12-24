@@ -13,7 +13,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"io"
 	"io/fs"
@@ -21,7 +20,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/go-fde/zed"
 )
@@ -360,62 +358,38 @@ func decryptZoneFile(output io.Writer, input io.Reader, name string, size int64,
 	defer clear(buffer[:])
 	defer clear(iv[:])
 	for index := uint64(0); size > 0; index++ {
-		// Merge a trailing sub-block tail (1..15 bytes) into the preceding
-		// 512-byte chunk so every CBC-CS3 chunk has at least one full block.
-		chunkSize := int64(zoneChunkBytes)
-		if size < zoneChunkBytes+aes.BlockSize {
-			chunkSize = size
-		}
-		chunk := buffer[:chunkSize]
+		chunk := buffer[:zoneChunkSize(size)]
 		if _, err := io.ReadFull(input, chunk); err != nil {
 			return err
 		}
-		iv = zoneIV
-		binary.LittleEndian.PutUint64(iv[:], binary.LittleEndian.Uint64(iv[:])^index)
-		block.Encrypt(iv[:], iv[:])
-		decryptZoneChunk(block, iv[:], chunk)
+		decryptZoneFileChunk(block, &iv, zoneIV, index, chunk)
 		if n, err := output.Write(chunk); err != nil {
 			return err
 		} else if n != len(chunk) {
 			return io.ErrShortWrite
 		}
-		size -= chunkSize
+		size -= int64(len(chunk))
 	}
 	return nil
 }
 
 func decryptZoneShortFile(output io.Writer, input io.Reader, name string, size int64, block cipher.Block, zoneIV [aes.BlockSize]byte) error {
+	var buffer [aes.BlockSize]byte
+	defer clear(buffer[:])
 	if name == "" {
 		return zed.ErrFormat
 	}
-	var buffer [aes.BlockSize]byte
-	var mask [aes.BlockSize]byte
-	defer clear(buffer[:])
-	defer clear(mask[:])
 	chunk := buffer[:size]
 	if _, err := io.ReadFull(input, chunk); err != nil {
 		return err
 	}
-	zoneShortFileMask(block, zoneIV, name, &mask)
-	subtle.XORBytes(chunk, chunk, mask[:size])
+	decryptZoneShortChunk(block, zoneIV, name, chunk)
 	if n, err := output.Write(chunk); err != nil {
 		return err
 	} else if n != len(chunk) {
 		return io.ErrShortWrite
 	}
 	return nil
-}
-
-func zoneShortFileMask(block cipher.Block, zoneIV [aes.BlockSize]byte, name string, mask *[aes.BlockSize]byte) {
-	units := utf16.Encode([]rune(strings.ToUpper(name)))
-	encoded := make([]byte, len(units)*2)
-	for i, unit := range units {
-		binary.LittleEndian.PutUint16(encoded[i*2:], unit)
-	}
-	digest := sha256.Sum256(encoded)
-	defer clear(digest[:])
-	subtle.XORBytes(mask[:], zoneIV[:], digest[:aes.BlockSize])
-	block.Encrypt(mask[:], mask[:])
 }
 
 // decryptZoneChunk takes a chunk containing at least one complete AES block.
