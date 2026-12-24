@@ -149,7 +149,91 @@ def main():
                                      env=env, capture_output=True, timeout=10)
             assert cli_res.returncode == 0, cli_res.stderr
 
-            # 6. Daemon shutdown unmounts remaining drive and cleans empty directory.
+            # 6. Writable daemon mount lifecycle: edit, boundaries, atomic save-as, short rename,
+            #    protected files, unmount, zero plaintext staging files, independent CLI export verification.
+            rw_zone = root / "rw-zone"
+            rw_expected = make_zone_copy(fixtures, rw_zone)
+            zaf_name = next(rw_zone.glob("*.zaf")).name
+            send_event("arrived", "vol-rw", 1, rw_zone, "WritableUSB", usb=1, rw=1)
+            rw_target = mounts_dir / "WritableUSB"
+            wait_for(lambda: rw_target.is_mount(), description="writable daemon mount")
+
+            # Verify existing files readable.
+            for name, data in rw_expected.items():
+                assert (rw_target / name).read_bytes() == data, f"rw initial read mismatch for {name}"
+
+            # Protected files cannot be modified or deleted.
+            for protected in (".zcctl", zaf_name):
+                try:
+                    (rw_target / protected).unlink()
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError(f"protected file {protected} was deleted")
+
+            # Create short file (12B), rename (re-encrypts under new basename), grow 12->17, 17->520->535.
+            (rw_target / "tiny.txt").write_bytes(b"short-12byte")
+            (rw_target / "tiny.txt").rename(rw_target / "renamed_tiny.txt")
+            assert (rw_target / "renamed_tiny.txt").read_bytes() == b"short-12byte"
+
+            boundary_data = b"B" * 535
+            (rw_target / "boundary.bin").write_bytes(b"A" * 12)
+            assert (rw_target / "boundary.bin").read_bytes() == b"A" * 12
+            with open(rw_target / "boundary.bin", "r+b") as f:
+                f.write(b"B" * 17)
+                f.flush()
+            with open(rw_target / "boundary.bin", "r+b") as f:
+                f.write(b"B" * 520)
+                f.flush()
+            with open(rw_target / "boundary.bin", "r+b") as f:
+                f.write(boundary_data)
+                f.flush()
+            assert (rw_target / "boundary.bin").read_bytes() == boundary_data
+
+            # Editor atomic save-as via temp file + rename.
+            (rw_target / "note.txt").write_bytes(b"old note content")
+            (rw_target / ".note.txt.tmp").write_bytes(b"new atomic note!")
+            (rw_target / ".note.txt.tmp").rename(rw_target / "note.txt")
+            assert (rw_target / "note.txt").read_bytes() == b"new atomic note!"
+
+            # Subdirectory + unlink + rmdir.
+            sub = rw_target / "folder"
+            sub.mkdir()
+            (sub / "temp.txt").write_bytes(b"remove me")
+            (sub / "temp.txt").unlink()
+            sub.rmdir()
+
+            # Read-only mount rejects writes with EROFS.
+            try:
+                (target2 / "ro_forbidden.txt").write_bytes(b"nope")
+            except OSError as error:
+                assert error.errno == 30, f"expected EROFS(30), got {error}"
+            else:
+                raise AssertionError("read-only mount accepted write")
+
+            # Unmount writable zone cleanly.
+            send_event("removed", "vol-rw", 1, rw_zone, "WritableUSB", usb=1, rw=1)
+            wait_for(lambda: not rw_target.is_mount(), description="vol-rw unmount")
+            wait_for(lambda: not rw_target.exists(), description="vol-rw dir cleanup")
+
+            # Verify zero plaintext staging files and backing ciphertext != plaintext.
+            assert not list(rw_zone.glob(".dezed-*")), "leftover staging files in backing zone"
+            assert (rw_zone / "note.txt").read_bytes() != b"new atomic note!", "backing file stored plaintext"
+
+            # Verify independent CLI extraction decrypts every modified file byte-for-byte!
+            verify_out = root / "rw-verify"
+            cli_verify = subprocess.run([str(binary), "--source", str(rw_zone), "--zaf",
+                                         str(rw_zone / zaf_name), "-p", password.decode(),
+                                         "--output", str(verify_out)],
+                                        env=env, capture_output=True, timeout=10)
+            assert cli_verify.returncode == 0, cli_verify.stderr
+            assert (verify_out / "renamed_tiny.txt").read_bytes() == b"short-12byte"
+            assert (verify_out / "boundary.bin").read_bytes() == boundary_data
+            assert (verify_out / "note.txt").read_bytes() == b"new atomic note!"
+            assert not (verify_out / "folder").exists()
+            assert not (verify_out / "tiny.txt").exists()
+
+            # 7. Daemon shutdown unmounts remaining drive and cleans empty directory.
             daemon.send_signal(signal.SIGTERM)
             assert daemon.wait(timeout=8) == 0, daemon.stderr.read()
             wait_for(lambda: not target2.is_mount(), description="vol-b unmount on shutdown")

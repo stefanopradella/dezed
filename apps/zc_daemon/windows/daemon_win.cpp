@@ -72,7 +72,7 @@ int runWindowsDaemon() {
         .isOwnMount = [](const VolumeDescriptor&) { return false; },
         .onEvent = nullptr,
         .onNotice = nullptr,
-        .enableReadWrite = false, // Enabled in Activity 8 after mutable core lands.
+        .enableReadWrite = true,
     });
     if (!supervisor.start()) {
         return 1;

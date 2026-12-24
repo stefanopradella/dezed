@@ -206,7 +206,7 @@ int runLinuxDaemon() {
     }
 
     ProcessWorkerLauncher launcher;
-    const bool enableRw = false; // Enabled in Activity 8 after mutable core lands.
+    const bool enableRw = true;
     Supervisor supervisor(*monitor, launcher, SupervisorOptions{
         .isOwnMount = [](const VolumeDescriptor& v) { return isOwnDezedMountPath(v.mountRoot); },
         .onEvent = nullptr,
