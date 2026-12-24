@@ -41,6 +41,11 @@ int main() {
     const auto roParams = makeWinFspVolumeParams(false);
     CHECK(roParams.UmFileContextIsUserContext2 == 1);
     CHECK(roParams.ReadOnlyVolume == 1);
+    const UINT32 serialD = deriveWinFspVolumeSerial("D:\\");
+    const UINT32 serialE = deriveWinFspVolumeSerial("E:\\");
+    CHECK(serialD != 0 && serialE != 0 && serialD != serialE);
+    CHECK(deriveWinFspVolumeSerial("d:\\") == serialD);
+    CHECK(makeWinFspVolumeParams(true, serialE).VolumeSerialNumber == serialE);
 
     // Verify write-intent classification and protected path detection.
     CHECK(!wantsFileWrite(FILE_OPEN << 24, FILE_READ_DATA | FILE_READ_ATTRIBUTES));

@@ -121,28 +121,41 @@ bool setRegDwordValue(HKEY root, const std::wstring& subkey, const wchar_t* name
     return rc == ERROR_SUCCESS;
 }
 
+struct ScopedComInit {
+    bool initialized = false;
+    ScopedComInit() {
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        initialized = SUCCEEDED(hr);
+    }
+    ~ScopedComInit() {
+        if (initialized) {
+            CoUninitialize();
+        }
+    }
+};
+
 void notifyShellKnownFolder(REFKNOWNFOLDERID folderId) {
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(SHGetKnownFolderIDList(folderId, KF_FLAG_DEFAULT, nullptr, &pidl)) && pidl) {
-        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, pidl, nullptr);
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST | SHCNF_FLUSH, pidl, nullptr);
         CoTaskMemFree(pidl);
     }
 }
 
-void registerExplorerDriveEntry(char letter, const std::wstring& label) {
-    const std::wstring clsid = explorerDriveClsid(letter);
-    if (clsid.empty()) {
-        return;
+PIDLIST_ABSOLUTE parseExplorerClsidPidl(const std::wstring& clsid) {
+    const std::wstring parsingName = L"::" + clsid;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(parsingName.c_str(), nullptr, &pidl, 0, nullptr))) {
+        return pidl;
     }
-    const std::wstring title = explorerDriveDisplayTitle(label, letter);
-    const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
-    const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
+    return nullptr;
+}
 
-    // Register a per-user Shell Folder namespace entry pinned to File Explorer's
-    // left navigation pane while hidden from the Desktop itself.
+void writeExplorerClsidKeys(const std::wstring& clsidKey, const std::wstring& title,
+                            DWORD sortOrder, const wchar_t* rootPath) {
     setRegStringValue(HKEY_CURRENT_USER, clsidKey, nullptr, title);
     setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"System.IsPinnedToNameSpaceTree", 1);
-    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"SortOrderIndex", explorerDriveSortOrder(letter));
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"SortOrderIndex", sortOrder);
 
     setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\DefaultIcon", nullptr,
                       L"%SystemRoot%\\System32\\imageres.dll,-32", REG_EXPAND_SZ);
@@ -158,6 +171,22 @@ void registerExplorerDriveEntry(char letter, const std::wstring& label) {
 
     setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\ShellFolder", L"FolderValueFlags", 0x28);
     setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\ShellFolder", L"Attributes", 0xF080004Du);
+}
+
+void registerExplorerDriveEntry(char letter, const std::wstring& label) {
+    const std::wstring clsid = explorerDriveClsid(letter);
+    if (clsid.empty()) {
+        return;
+    }
+    ScopedComInit com;
+    const std::wstring title = explorerDriveDisplayTitle(label, letter);
+    const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
+    const DWORD sortOrder = explorerDriveSortOrder(letter);
+
+    // Register a per-user Shell Folder namespace entry pinned to File Explorer's
+    // left navigation pane while hidden from the Desktop itself.
+    writeExplorerClsidKeys(L"Software\\Classes\\CLSID\\" + clsid, title, sortOrder, rootPath);
+    writeExplorerClsidKeys(L"Software\\Classes\\WOW6432Node\\CLSID\\" + clsid, title, sortOrder, rootPath);
 
     setRegDwordValue(HKEY_CURRENT_USER,
                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
@@ -166,9 +195,14 @@ void registerExplorerDriveEntry(char letter, const std::wstring& label) {
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid,
                       nullptr, title);
 
-    SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW, rootPath, nullptr);
+    SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW | SHCNF_FLUSH, rootPath, nullptr);
     notifyShellKnownFolder(FOLDERID_ComputerFolder);
     notifyShellKnownFolder(FOLDERID_Desktop);
+    if (PIDLIST_ABSOLUTE itemPidl = parseExplorerClsidPidl(clsid)) {
+        SHChangeNotify(SHCNE_MKDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
+        CoTaskMemFree(itemPidl);
+    }
 }
 
 void unregisterExplorerDriveEntry(char letter, bool notifyShell) {
@@ -176,9 +210,13 @@ void unregisterExplorerDriveEntry(char letter, bool notifyShell) {
     if (clsid.empty()) {
         return;
     }
+    ScopedComInit com;
+    PIDLIST_ABSOLUTE itemPidl = notifyShell ? parseExplorerClsidPidl(clsid) : nullptr;
+
     const std::wstring nsKey =
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
     const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
+    const std::wstring wowClsidKey = L"Software\\Classes\\WOW6432Node\\CLSID\\" + clsid;
     RegDeleteTreeW(HKEY_CURRENT_USER, nsKey.c_str());
 
     HKEY hideKey = nullptr;
@@ -189,12 +227,19 @@ void unregisterExplorerDriveEntry(char letter, bool notifyShell) {
         RegCloseKey(hideKey);
     }
     RegDeleteTreeW(HKEY_CURRENT_USER, clsidKey.c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, wowClsidKey.c_str());
 
     if (notifyShell) {
+        if (itemPidl) {
+            SHChangeNotify(SHCNE_RMDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
+            CoTaskMemFree(itemPidl);
+        }
         const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
-        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW, rootPath, nullptr);
+        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSH, rootPath, nullptr);
         notifyShellKnownFolder(FOLDERID_ComputerFolder);
         notifyShellKnownFolder(FOLDERID_Desktop);
+    } else if (itemPidl) {
+        CoTaskMemFree(itemPidl);
     }
 }
 
@@ -477,12 +522,28 @@ void fillFileInfo(const zc_zone_entry& entry, FSP_FSCTL_FILE_INFO* info, std::st
     info->HardLinks = static_cast<UINT32>(entry.link_count ? entry.link_count : 1);
 }
 
-FSP_FSCTL_VOLUME_PARAMS makeWinFspVolumeParams(bool writable) {
+UINT32 deriveWinFspVolumeSerial(std::string_view sourceRoot) {
+    if (sourceRoot.empty()) {
+        return 0x5A434544u;
+    }
+    UINT32 hash = 2166136261u;
+    for (unsigned char ch : sourceRoot) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<unsigned char>(ch - ('a' - 'A'));
+        }
+        hash ^= ch;
+        hash *= 16777619u;
+    }
+    const UINT32 serial = hash ^ 0x5A434544u;
+    return serial == 0 ? 0x5A434544u : serial;
+}
+
+FSP_FSCTL_VOLUME_PARAMS makeWinFspVolumeParams(bool writable, UINT32 volumeSerial = 0x5A434544u) {
     FSP_FSCTL_VOLUME_PARAMS params{};
     params.SectorSize = 512;
     params.SectorsPerAllocationUnit = 8;
     params.MaxComponentLength = 255;
-    params.VolumeSerialNumber = 0x5A434544;
+    params.VolumeSerialNumber = volumeSerial;
     params.FileInfoTimeout = 1000;
     params.CaseSensitiveSearch = 0;
     params.CasePreservedNames = 1;
@@ -1042,6 +1103,7 @@ bool isWinFspAvailable() {
 }
 
 void cleanupStaleExplorerDriveEntries() {
+    ScopedComInit com;
     const DWORD logicalDrives = GetLogicalDrives();
     bool removedAny = false;
     for (const char letter : {'X', 'Y', 'Z'}) {
@@ -1052,7 +1114,12 @@ void cleanupStaleExplorerDriveEntries() {
             HKEY probe = nullptr;
             if (RegOpenKeyExW(HKEY_CURRENT_USER, nsKey.c_str(), 0, KEY_READ, &probe) == ERROR_SUCCESS) {
                 RegCloseKey(probe);
+                PIDLIST_ABSOLUTE itemPidl = parseExplorerClsidPidl(clsid);
                 unregisterExplorerDriveEntry(letter, false);
+                if (itemPidl) {
+                    SHChangeNotify(SHCNE_RMDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
+                    CoTaskMemFree(itemPidl);
+                }
                 removedAny = true;
             }
         }
@@ -1134,7 +1201,8 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
         ~SecurityGuard() { LocalFree(value); }
     } securityGuard{ctx.security};
 
-    const FSP_FSCTL_VOLUME_PARAMS params = makeWinFspVolumeParams(options.writable);
+    const FSP_FSCTL_VOLUME_PARAMS params =
+        makeWinFspVolumeParams(options.writable, deriveWinFspVolumeSerial(options.sourceRoot));
     auto iface = makeWinFspInterface();
 
     FSP_FILE_SYSTEM* fs = nullptr;
