@@ -105,7 +105,7 @@ def main():
             # 2. Replug (gen 2) prompts, unlocks, mounts, and caches password.
             (root / "cancel_prompt").unlink()
             send_event("arrived", "vol-a", 2, zone1, "SameLabel")
-            target1 = mounts_dir / "SameLabel (Read-Only)"
+            target1 = mounts_dir / "dezed SameLabel (Read-Only)"
             wait_for(lambda: target1.is_mount(), description="first daemon mount")
             for name, data in expected.items():
                 assert (target1 / name).read_bytes() == data, f"mismatch for {name}"
@@ -113,7 +113,7 @@ def main():
             # 3. Second identically labeled drive reuses cached password with zero extra prompts!
             prompts_before = prompt_log.read_text().count("called")
             send_event("arrived", "vol-b", 1, zone2, "SameLabel")
-            target2 = mounts_dir / "SameLabel (Read-Only) (2)"
+            target2 = mounts_dir / "dezed SameLabel (Read-Only) (2)"
             wait_for(lambda: target2.is_mount(), description="second collision-safe daemon mount")
             for name, data in expected.items():
                 assert (target2 / name).read_bytes() == data, f"mismatch for {name} on mount 2"
@@ -130,7 +130,7 @@ def main():
             wait_for(lambda: prompt_log.read_text().count("called") > prompts_before_slow,
                      description="vol-c slow prompt start")
             send_event("removed", "vol-c", 1, zone3, "SlowLabel")
-            target3 = mounts_dir / "SlowLabel (Read-Only)"
+            target3 = mounts_dir / "dezed SlowLabel (Read-Only)"
             time.sleep(0.3)
             assert not target3.is_mount() and not target3.exists(), "removed vol-c mounted after cancel"
             (root / "slow_prompt").unlink()

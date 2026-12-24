@@ -190,7 +190,7 @@ Use `go -C libs/zc_core test -run '^$' -bench BenchmarkZoneReads -benchmem` to m
 
 When built with `-DDEZED_DAEMON=ON`, `dezed` includes a per-user desktop daemon (`dezed --run-daemon`) that watches OS-mounted USB partitions. When a supported ZoneCentral partition is connected, it prompts once for the password via a masked desktop dialog (or reuses a matching ZAF-scoped cached password) and exposes a decrypted view:
 
-- **Ubuntu (GNOME / Nautilus):** mounted under `~/ZoneCentral Mounts/<label>` with collision-safe suffixes for identically labeled drives. Read-only media is labeled `<label> (Read-Only)`.
+- **Ubuntu (GNOME / Nautilus):** mounted under `~/ZoneCentral Mounts/dezed <label>` with collision-safe suffixes for identically labeled drives. Read-only media is labeled `dezed <label> (Read-Only)`.
 - **Windows (Explorer):** mounted as the first available drive letter among `X:`, `Y:`, `Z:` using WinFsp.
 
 Writable media is mounted read-write so edits, saves, renames, and deletions synchronize directly to the encrypted backing zone without plaintext staging files. Control files (`.zcctl`), control backups (`ZONE.SAV`, `__*.ZC*`), and root `.zaf` key files are protected from modification.

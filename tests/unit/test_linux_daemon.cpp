@@ -41,19 +41,19 @@ void testMountPointAllocation() {
 
     // Two identically labeled drives get collision-safe sibling folders.
     CHECK(allocateDaemonFuseMountPoint(source, "WorkUSB", false, p1, c1));
-    CHECK(c1 && p1.filename() == "WorkUSB");
+    CHECK(c1 && p1.filename() == "dezed WorkUSB");
     CHECK(p1.parent_path().filename() == "ZoneCentral Mounts");
 
     CHECK(allocateDaemonFuseMountPoint(source, "WorkUSB", false, p2, c2));
-    CHECK(c2 && p2.filename() == "WorkUSB (2)");
+    CHECK(c2 && p2.filename() == "dezed WorkUSB (2)");
 
     // Dot-prefixed label is sanitized so Nautilus shows it.
     CHECK(allocateDaemonFuseMountPoint(source, ".hidden", false, p3, c3));
-    CHECK(c3 && p3.filename() == "_hidden");
+    CHECK(c3 && p3.filename() == "dezed _hidden");
 
     // Read-only media gets explicit "(Read-Only)" suffix.
     CHECK(allocateDaemonFuseMountPoint(source, "Archive", true, p4, c4));
-    CHECK(c4 && p4.filename() == "Archive (Read-Only)");
+    CHECK(c4 && p4.filename() == "dezed Archive (Read-Only)");
 
     // Cleanup only removes owned empty directories.
     cleanupOwnedFuseMountPoint(p1, false);

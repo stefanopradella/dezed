@@ -444,7 +444,7 @@ bool allocateDaemonFuseMountPoint(const fs::path& source,
         return false;
     }
 
-    std::string baseName = sanitizeMountLabel(label, canonicalSource);
+    std::string baseName = "dezed " + sanitizeMountLabel(label, canonicalSource);
     if (readOnlyMedia) {
         baseName += " (Read-Only)";
     }
