@@ -273,7 +273,7 @@ func TestZoneExport(t *testing.T) {
 	write("sub/Excluded.ZED", []byte("excluded"))
 	write("empty.txt", nil)
 	for _, destination := range []string{source, filepath.Join(source, "new"), base} {
-		if status := exportZone(root, control, block, destination); status == 0 {
+		if status := exportZone(root, control, block, destination, true); status == 0 {
 			t.Fatal("overlapping output was accepted")
 		}
 	}
@@ -282,14 +282,14 @@ func TestZoneExport(t *testing.T) {
 	}
 	destination := filepath.Join(base, "export")
 	write("sub/.zcctl", encoded)
-	if status := exportZone(root, control, block, destination); status == 0 {
+	if status := exportZone(root, control, block, destination, false); status == 0 {
 		t.Fatal("nested zone was accepted")
 	}
 	if err := root.Remove("sub/.zcctl"); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Symlink("sub/encrypted.txt", "alias.txt"); err == nil {
-		if status := exportZone(root, control, block, destination); status == 0 {
+		if status := exportZone(root, control, block, destination, false); status == 0 {
 			t.Fatal("symlink was accepted")
 		}
 		if err := root.Remove("alias.txt"); err != nil {
@@ -299,7 +299,7 @@ func TestZoneExport(t *testing.T) {
 	if _, err := os.Stat(destination); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("invalid source created a destination")
 	}
-	if status := exportZone(root, control, block, destination); status != 0 {
+	if status := exportZone(root, control, block, destination, false); status != 0 {
 		t.Fatalf("zone export returned %d", status)
 	}
 	var names []string
@@ -327,15 +327,25 @@ func TestZoneExport(t *testing.T) {
 			t.Fatalf("%s export differs", file)
 		}
 	}
-	if status := exportZone(root, control, block, destination); status == 0 {
+	if status := exportZone(root, control, block, destination, false); status == 0 {
 		t.Fatal("export accepted a conflicting destination")
+	}
+	replaced := filepath.Join(destination, "sub", "encrypted.txt")
+	if err := os.WriteFile(replaced, []byte("old output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := exportZone(root, control, block, destination, true); status != 0 {
+		t.Fatalf("zone export with overwrite returned %d", status)
+	}
+	if data, err := os.ReadFile(replaced); err != nil || !bytes.Equal(data, payload) {
+		t.Fatal("zone export did not replace the existing file")
 	}
 
 	existingEmpty := filepath.Join(base, "existing-empty")
 	if err := os.Mkdir(existingEmpty, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if status := exportZone(root, control, block, existingEmpty); status != 0 {
+	if status := exportZone(root, control, block, existingEmpty, false); status != 0 {
 		t.Fatalf("export into existing empty directory returned %d", status)
 	}
 	for file, want := range wantFiles {
@@ -346,7 +356,7 @@ func TestZoneExport(t *testing.T) {
 	}
 
 	t.Chdir(base)
-	if status := exportZone(root, control, block, "relative-export"); status != 0 {
+	if status := exportZone(root, control, block, "relative-export", false); status != 0 {
 		t.Fatalf("export to relative destination returned %d", status)
 	}
 	if data, err := os.ReadFile(filepath.Join(base, "relative-export", "sub", "encrypted.txt")); err != nil || !bytes.Equal(data, payload) {
@@ -362,12 +372,12 @@ func TestZoneExport(t *testing.T) {
 		}
 		defer linkedRoot.Close()
 		for _, blocked := range []string{source, filepath.Join(source, "new"), base, linkedSource} {
-			if status := exportZone(linkedRoot, control, block, blocked); status == 0 {
+			if status := exportZone(linkedRoot, control, block, blocked, false); status == 0 {
 				t.Fatalf("symlinked zone root accepted overlapping destination %q", blocked)
 			}
 		}
 		linkedOut := filepath.Join(aliasBase, "linked-export")
-		if status := exportZone(linkedRoot, control, block, linkedOut); status != 0 {
+		if status := exportZone(linkedRoot, control, block, linkedOut, false); status != 0 {
 			t.Fatalf("export from symlinked zone root returned %d", status)
 		}
 		if data, err := os.ReadFile(filepath.Join(linkedOut, "sub", "encrypted.txt")); err != nil || !bytes.Equal(data, payload) {

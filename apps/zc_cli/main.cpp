@@ -231,8 +231,8 @@ int inspectZone(const char* source, const char* zaf, bool redact) {
 }
 
 int runSource(const char* archivePath, const char* outputDirectory, const char* zafPath,
-              ArgumentCharacter* passwordArgument, bool showInfo, bool redact, const SessionOptions& options,
-              bool zone) {
+              ArgumentCharacter* passwordArgument, bool showInfo, bool redact, bool overwrite,
+              const SessionOptions& options, bool zone) {
     static_assert(ZC_ZAF_SCOPE_SIZE == session::ZAF_SCOPE_BYTES);
     std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
     std::span<const std::uint8_t> scope;
@@ -254,12 +254,14 @@ int runSource(const char* archivePath, const char* outputDirectory, const char* 
             if (zafPath != nullptr) {
                 keyFile.password = password.data.data();
                 keyFile.password_length = password.size;
-                return showInfo ? zc_info_with_zaf(keyFile, redact, &text) : zc_extract_with_zaf(keyFile);
+                return showInfo ? zc_info_with_zaf(keyFile, redact, &text)
+                                : zc_extract_with_zaf_options(keyFile, overwrite);
             }
             if (showInfo) {
                 return zc_info({archivePath, password.data.data(), password.size, redact}, &text);
             }
-            return zc_extract({archivePath, password.data.data(), password.size, outputDirectory});
+            return zc_extract_with_options({archivePath, password.data.data(), password.size, outputDirectory},
+                                           overwrite);
         };
         auto cached = session::Result::missing;
         if (!options.disabled && passwordArgument == nullptr) {
@@ -393,6 +395,7 @@ int usage(bool help) {
            << "      --source PATH        Select an archive or ZoneCentral zone root\n"
            << "  -p, --password PASSWORD  Supply a password for automation, optionally as '[PASSWORD]'\n"
            << "  -o, --output DIR         Extract into DIR (default is the current directory)\n"
+           << "      --force              Overwrite existing files at extracted paths\n"
            << "  -r, --redact             Hide identifying details in the info report\n"
            << "  -h, --help               Show this help\n\n"
            << "  -s, --session            Cache a command-line password after success\n"
@@ -458,7 +461,7 @@ bool retryZoneZaf(int status) {
 }
 
 int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* source, const char* destination,
-                      ArgumentCharacter* passwordArgument, const SessionOptions& options) {
+                      ArgumentCharacter* passwordArgument, bool overwrite, const SessionOptions& options) {
     std::vector<ZoneZaf> keys;
     int preparationError = ZC_OK;
     std::error_code error;
@@ -524,7 +527,7 @@ int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* sourc
             }
             const zc_zaf_request request{source, key.path.c_str(), password.data.data(), password.size,
                                          key.scope.data(), destination};
-            const int status = zc_extract_with_zaf(request);
+            const int status = zc_extract_with_zaf_options(request, overwrite);
             if (status == ZC_OK && !cached && !options.disabled &&
                 (passwordArgument == nullptr || options.cacheArgument) &&
                 session::put(password, options.idleSeconds, key.scope) != session::Result::ok) {
@@ -571,6 +574,7 @@ int run(int argc, ArgumentCharacter** argv) {
     bool parseOptions = true;
     bool showInfo = false;
     bool redact = false;
+    bool overwrite = false;
     bool noSession = false;
     bool cacheArgument = false;
     SessionCommand command = SessionCommand::none;
@@ -596,6 +600,13 @@ int run(int argc, ArgumentCharacter** argv) {
                     return usage(false);
                 }
                 redact = true;
+                continue;
+            }
+            if (matches(arg, "--force")) {
+                if (overwrite) {
+                    return usage(false);
+                }
+                overwrite = true;
                 continue;
             }
             if (matches(arg, "--no-session") || matches(arg, "--session") || matches(arg, "-s")) {
@@ -673,7 +684,7 @@ int run(int argc, ArgumentCharacter** argv) {
     const SessionOptions options{disabled, cacheArgument, ttl};
     const bool showZAF = zafInfoPath != nullptr || (showInfo && zafPath != nullptr && sourcePath == nullptr);
     if (showZAF) {
-        if (command != SessionCommand::none || sourcePath != nullptr || outputDirectory != nullptr ||
+        if (command != SessionCommand::none || sourcePath != nullptr || outputDirectory != nullptr || overwrite ||
             passwordArgument != nullptr || cacheArgument || ttlArgument != nullptr ||
             (zafInfoPath != nullptr && zafPath != nullptr)) {
             return usage(false);
@@ -683,11 +694,14 @@ int run(int argc, ArgumentCharacter** argv) {
         }
     }
     if (command != SessionCommand::none) {
-        if (sourcePath != nullptr || outputDirectory != nullptr || showInfo || redact || cacheArgument || noSession ||
+        if (sourcePath != nullptr || outputDirectory != nullptr || overwrite || showInfo || redact ||
+            cacheArgument || noSession ||
             (command != SessionCommand::unlock && (ttlArgument != nullptr || passwordArgument != nullptr || zafPath != nullptr))) {
             return usage(false);
         }
-    } else if (!showZAF && (sourcePath == nullptr || (showInfo && outputDirectory != nullptr) || (redact && !showInfo))) {
+    } else if (!showZAF &&
+               (sourcePath == nullptr || (showInfo && (outputDirectory != nullptr || overwrite)) ||
+                (redact && !showInfo))) {
         return usage(false);
     }
 
@@ -729,9 +743,9 @@ int run(int argc, ArgumentCharacter** argv) {
         return inspectZone(source, zaf, redact);
     }
     if (zone && zaf == nullptr) {
-        return runDiscoveredZone(sourcePath, source, destination, passwordArgument, options);
+        return runDiscoveredZone(sourcePath, source, destination, passwordArgument, overwrite, options);
     }
-    return runSource(source, destination, zaf, passwordArgument, showInfo, redact, options, zone);
+    return runSource(source, destination, zaf, passwordArgument, showInfo, redact, overwrite, options, zone);
 }
 
 } // namespace

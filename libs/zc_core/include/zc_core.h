@@ -37,6 +37,8 @@ typedef struct {
  * and need no terminator. All inputs are borrowed for the duration of the call.
  */
 int zc_extract(zc_extract_request request);
+/* A nonzero overwrite permits replacing existing regular output files. */
+int zc_extract_with_options(zc_extract_request request, int overwrite);
 
 typedef struct {
     const char *archive_path;
@@ -74,6 +76,8 @@ int zc_zaf_prepare(zc_zaf_request request, unsigned char *scope);
  * destination must be outside the source. Inputs are borrowed.
  */
 int zc_extract_with_zaf(zc_zaf_request request);
+/* A nonzero overwrite permits replacing existing regular output files. */
+int zc_extract_with_zaf_options(zc_zaf_request request, int overwrite);
 /* For a zone directory, match the public identity and report public metadata. */
 int zc_info_with_zaf(zc_zaf_request request, int redact, char **report);
 int zc_zaf_verify(zc_zaf_request request);

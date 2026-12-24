@@ -70,6 +70,17 @@ def check_multiple_files(binary, archive, directory, password):
     assert list(conflict.iterdir()) == [existing], "a conflict left other output behind"
     assert existing.read_bytes() == b"existing file", "a conflict overwrote existing output"
 
+    (conflict / "test2.txt").mkdir()
+    command = [binary, archive, "--force", "--output", conflict]
+    code, output = run(command, directory, password)
+    assert code != 0 and b"already exists" in output, "--force accepted a directory in place of a file"
+    assert existing.read_bytes() == b"existing file", "--force replaced a file before checking all conflicts"
+    (conflict / "test2.txt").rmdir()
+
+    code, _ = run(command, directory, password)
+    assert code == 0, "--force could not replace and create files in the same extraction"
+    check_files(conflict)
+
 
 def check_nested_files(binary, archive, directory, password, wrong_password):
     destination = directory / "output parent" / "nested files"
@@ -93,8 +104,9 @@ def check_nested_files(binary, archive, directory, password, wrong_password):
     blocked.mkdir()
     outside.mkdir()
     (blocked / "Folder1").symlink_to(outside, target_is_directory=True)
-    code, output = run([binary, archive, "--output", blocked], directory, password)
-    assert code != 0 and b"already exists" in output, "extraction accepted a directory symlink"
+    for options in ([], ["--force"]):
+        code, output = run([binary, archive, "--output", blocked, *options], directory, password)
+        assert code != 0 and b"already exists" in output, "extraction accepted a directory symlink"
     assert not list(outside.iterdir()), "extraction followed an output symlink"
 
 
@@ -156,8 +168,31 @@ def check_password_options(binary, archive, directory, password, wrong_password,
     for flag in ("-h", "--help"):
         result = run_without_terminal([binary, flag], directory)
         options = (b"-i, --info", b"-k, --keyfile", b"--zaf-info", b"--source PATH", b"-p, --password",
-                   b"-o, --output", b"-r, --redact", b"-h, --help")
+                   b"-o, --output", b"--force", b"-r, --redact", b"-h, --help")
         assert result.returncode == 0 and all(option in result.stdout for option in options), "help is incomplete"
+
+
+def check_force(command, directory, output_file, password, wrong_password, expected):
+    sibling = directory / "keep.txt"
+    output_file.symlink_to(sibling)
+    sibling.write_bytes(b"unrelated file")
+    command = [*command, "--force"]
+    code, output = run(command, directory, password)
+    assert code != 0 and b"already exists" in output, "--force accepted a file symlink"
+    assert output_file.is_symlink() and sibling.read_bytes() == b"unrelated file", "--force modified a symlink"
+
+    output_file.unlink()
+    os.link(sibling, output_file)
+    code, output = run(command, directory, wrong_password)
+    assert code != 0 and b"incorrect password" in output, "--force accepted a wrong password"
+    assert output_file.read_bytes() == b"unrelated file", "a failed unlock replaced existing output"
+
+    before = set(directory.iterdir())
+    code, _ = run(command, directory, password)
+    assert code == 0, "--force did not overwrite an existing file in the current directory"
+    assert output_file.read_bytes() == expected, "replacement differs from expected plaintext"
+    assert sibling.read_bytes() == b"unrelated file", "--force modified a second name for the same file"
+    assert set(directory.iterdir()) == before, "--force left temporary files behind"
 
 
 def check_source_option(binary, archive, directory, password, expected, fixtures):
@@ -260,6 +295,11 @@ def check_zone_zaf_discovery(binary, directory, source, key, files, password):
 
     conflict = run_without_terminal([*command, "-p", bracketed], directory)
     assert conflict.returncode != 0 and b"a conflicting output path already exists" in conflict.stderr
+    existing = destination / files[0].name
+    existing.write_bytes(b"old output")
+    forced = run_without_terminal([*command, "--force", "-p", bracketed], directory)
+    assert forced.returncode == 0 and not forced.stderr, "--force failed with a discovered ZAF"
+    assert existing.read_bytes() == files[0].read_bytes(), "discovered ZAF export did not replace output"
 
 
 def check_disposable_zone(binary, fixtures, directory, password):
@@ -379,9 +419,12 @@ def main():
         assert code != 0 and b"already exists" in output, "existing output was not rejected"
         assert output_file.read_bytes() == b"existing file", "existing output was changed"
         assert set(directory.iterdir()) == {archive, truncated, output_file}, "temporary output was left behind"
+        output_file.unlink()
+        check_force(command, directory, output_file, password + b"\n", wrong_password + b"\n", expected)
 
         invalid_options = (["--output"], ["--output="], ["--output=one", "--output=two"],
-                           ["--info", "--output=one"], ["--redact"], ["-p"], ["-p=one", "--password=two"])
+                           ["--info", "--output=one"], ["--redact"], ["-p"], ["-p=one", "--password=two"],
+                           ["--info", "--force"], ["--force", "--force"], ["--force=true"])
         for options in invalid_options:
             invalid = run_without_terminal(command + list(options), directory)
             assert invalid.returncode != 0 and b"Usage:" in invalid.stderr, "invalid option was accepted"
@@ -411,7 +454,7 @@ def main():
         else:
             print("Skipped nested extraction: local archive fixture is missing")
 
-    print("Verified plaintext, password rejection, terminal restoration, damaged input, and no overwrite")
+    print("Verified plaintext, password rejection, terminal restoration, damaged input, and --force")
     return 0
 
 

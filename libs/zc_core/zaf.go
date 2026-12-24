@@ -165,7 +165,7 @@ func inspectZoneWithZAF(path string, zafPath *C.char) (zoneControl, C.int) {
 	return control, archiveError(control.matchZAF(keyFile.Info().PublicKey))
 }
 
-func extractZoneWithZAF(request C.zc_zaf_request, path, destination string) C.int {
+func extractZoneWithZAF(request C.zc_zaf_request, path, destination string, overwrite bool) C.int {
 	root, err := openZoneRoot(path)
 	if err != nil {
 		return C.ZC_INPUT_ERROR
@@ -184,23 +184,28 @@ func extractZoneWithZAF(request C.zc_zaf_request, path, destination string) C.in
 	if status != C.ZC_OK {
 		return status
 	}
-	return exportZone(root, control, block, destination)
+	return exportZone(root, control, block, destination, overwrite)
 }
 
 //export zc_extract_with_zaf
 func zc_extract_with_zaf(request C.zc_zaf_request) C.int {
+	return zc_extract_with_zaf_options(request, 0)
+}
+
+//export zc_extract_with_zaf_options
+func zc_extract_with_zaf_options(request C.zc_zaf_request, overwrite C.int) C.int {
 	if request.output_directory == nil || *request.output_directory == 0 {
 		return C.ZC_INVALID_ARGUMENT
 	}
 	if name := C.GoString(request.archive_path); isZoneSource(name) {
-		return extractZoneWithZAF(request, name, C.GoString(request.output_directory))
+		return extractZoneWithZAF(request, name, C.GoString(request.output_directory), overwrite != 0)
 	}
 	archive, status := openZAFArchive(request)
 	if status != C.ZC_OK {
 		return status
 	}
 	defer archive.Close()
-	return extract(archive, C.GoString(request.output_directory))
+	return extract(archive, C.GoString(request.output_directory), overwrite != 0)
 }
 
 //export zc_info_with_zaf

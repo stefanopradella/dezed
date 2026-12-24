@@ -43,10 +43,13 @@ Once `dezed` is on `PATH`, pass the archive path with `--source` or as a positio
 ```sh
 dezed Test.zed
 dezed --source Test.zed --output "exported files"
+dezed --force Test.zed --output "exported files"
 dezed --help
 ```
 
 Extraction preserves the archive’s directory structure. The current directory is the default destination.
+
+Existing directories can be reused. By default, an existing file at an extracted path stops extraction. Use `--force` to replace matching regular files in an archive or zone export while preserving unrelated files. Symlinks and file/directory conflicts at extracted paths still stop extraction. The destination filesystem must support hard links to publish new files. A disk error or a new conflict during publication can leave completed files and created directories in place.
 
 A directory passed to `--source` can be inspected with `--info`. The reader supports a `.zcctl` version `0100`, structure version 1, with AES-256 CBC-CTS-3. `--redact` hides identifying details. Include `--zaf` to check whether the access file's public key matches a zone recipient. Both operations use public metadata and require no password.
 
@@ -64,16 +67,17 @@ dezed --source /path/to/zone --output /path/to/export
 dezed --source /path/to/zone --zaf Test.zaf --no-session --output /path/to/export
 ```
 
-| Short | Long | Effect |
-| --- | --- | --- |
-| | `--source PATH` | Select the archive or zone directory. |
-| `-i` | `--info` | Display archive properties or inspect zone metadata. |
-| `-k FILE` | `--keyfile FILE`, `--zaf FILE` | Use a ZAF access file for archive or zone unlock and recipient matching. |
-| | `--zaf-info FILE` | Display ZAF access-file properties without prompting. |
-| `-p PASSWORD` | `--password PASSWORD` | Supply the password for extraction or inspection. |
-| `-o DIR` | `--output DIR` | Select the extraction directory and create it if needed. |
-| `-r` | `--redact` | Hide the creator, timestamp, and recipient names in the info report. |
-| `-h` | `--help` | Show usage and exit. |
+| Short         | Long                           | Effect                                                                   |
+| ------------- | ------------------------------ | ------------------------------------------------------------------------ |
+|               | `--source PATH`                | Select the archive or zone directory.                                    |
+| `-i`          | `--info`                       | Display archive properties or inspect zone metadata.                     |
+| `-k FILE`     | `--keyfile FILE`, `--zaf FILE` | Use a ZAF access file for archive or zone unlock and recipient matching. |
+|               | `--zaf-info FILE`              | Display ZAF access-file properties without prompting.                    |
+| `-p PASSWORD` | `--password PASSWORD`          | Supply the password for extraction or inspection.                        |
+| `-o DIR`      | `--output DIR`                 | Select the extraction directory and create it if needed.                 |
+|               | `--force`                      | Overwrite existing regular files at extracted paths.                     |
+| `-r`          | `--redact`                     | Hide the creator, timestamp, and recipient names in the info report.     |
+| `-h`          | `--help`                       | Show usage and exit.                                                     |
 
 ### Password input
 
@@ -85,8 +89,6 @@ dezed -i -p 'example password' Test.zed
 ```
 
 Passwords passed as arguments can be visible in process listings and stored in shell history. [Linux process arguments](https://man7.org/linux/man-pages/man5/proc_pid_cmdline.5.html), [Bash history](https://www.gnu.org/software/bash/manual/bash.pdf#page=174)
-
-Existing directories can be reused. Extraction checks for conflicts with files and symlinks at archive paths before publishing files. The destination filesystem must support hard links. A disk error or a new conflict during publication can leave completed files and created directories in place.
 
 ### Archive information
 

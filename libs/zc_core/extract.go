@@ -21,6 +21,11 @@ import (
 
 //export zc_extract
 func zc_extract(request C.zc_extract_request) C.int {
+	return zc_extract_with_options(request, 0)
+}
+
+//export zc_extract_with_options
+func zc_extract_with_options(request C.zc_extract_request, overwrite C.int) C.int {
 	if request.output_directory == nil {
 		return C.ZC_INVALID_ARGUMENT
 	}
@@ -33,7 +38,7 @@ func zc_extract(request C.zc_extract_request) C.int {
 		return status
 	}
 	defer archive.Close()
-	return extract(archive, outputDirectory)
+	return extract(archive, outputDirectory, overwrite != 0)
 }
 
 func openArchive(archivePath, password *C.char, passwordLength C.size_t) (*zed.Archive, C.int) {
@@ -77,7 +82,7 @@ func archiveError(err error) C.int {
 	}
 }
 
-func extract(archive *zed.Archive, outputDirectory string) C.int {
+func extract(archive *zed.Archive, outputDirectory string, overwrite bool) C.int {
 	entries := archive.Entries()
 	for _, entry := range entries {
 		if !validOutputName(entry.Name) {
@@ -92,7 +97,7 @@ func extract(archive *zed.Archive, outputDirectory string) C.int {
 		return C.ZC_OUTPUT_ERROR
 	}
 	defer directory.Close()
-	return publishEntries(directory, entries, func(i int) (string, C.int) {
+	return publishEntries(directory, entries, overwrite, func(i int) (string, C.int) {
 		entry := &entries[i]
 		contents, err := archive.Open(entry)
 		if err != nil {
@@ -113,8 +118,9 @@ func validOutputName(name string) bool {
 		(filepath.Separator != '\\' || strings.TrimRight(name, ". ") == name)
 }
 
-func publishEntries(directory *os.Root, entries []zed.Entry, stage func(int) (string, C.int)) C.int {
-	if status := prepareDestination(directory, entries); status != C.ZC_OK {
+func publishEntries(directory *os.Root, entries []zed.Entry, overwrite bool, stage func(int) (string, C.int)) C.int {
+	replacements, status := prepareDestination(directory, entries, overwrite)
+	if status != C.ZC_OK {
 		return status
 	}
 	temporary := make([]string, len(entries))
@@ -141,8 +147,26 @@ func publishEntries(directory *os.Root, entries []zed.Entry, stage func(int) (st
 		if name == "" {
 			continue
 		}
+		target := entries[i].Path
+		if previous := replacements[i]; previous != nil {
+			current, err := directory.Lstat(target)
+			if err == nil {
+				// A concurrent change or another archive entry may have replaced this path.
+				if !current.Mode().IsRegular() || !os.SameFile(previous, current) {
+					return C.ZC_OUTPUT_EXISTS
+				}
+				if err := directory.Rename(name, target); err != nil {
+					return C.ZC_OUTPUT_ERROR
+				}
+				temporary[i] = ""
+				continue
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return C.ZC_OUTPUT_ERROR
+			}
+		}
 		// Link publishes a completed file atomically and refuses replacement.
-		err := directory.Link(name, entries[i].Path)
+		err := directory.Link(name, target)
 		if errors.Is(err, os.ErrExist) {
 			return C.ZC_OUTPUT_EXISTS
 		}
@@ -153,7 +177,7 @@ func publishEntries(directory *os.Root, entries []zed.Entry, stage func(int) (st
 	return C.ZC_OK
 }
 
-func prepareDestination(directory *os.Root, entries []zed.Entry) C.int {
+func prepareDestination(directory *os.Root, entries []zed.Entry, overwrite bool) (map[int]os.FileInfo, C.int) {
 	var directories []string
 	for _, entry := range entries {
 		if entry.Dir {
@@ -169,33 +193,40 @@ func prepareDestination(directory *os.Root, entries []zed.Entry) C.int {
 		case errors.Is(err, os.ErrNotExist):
 			missing = append(missing, name)
 		case err != nil:
-			return C.ZC_OUTPUT_ERROR
+			return nil, C.ZC_OUTPUT_ERROR
 		case !info.IsDir():
-			return C.ZC_OUTPUT_EXISTS
+			return nil, C.ZC_OUTPUT_EXISTS
 		}
 	}
-	for _, entry := range entries {
+	var replacements map[int]os.FileInfo
+	for i, entry := range entries {
 		if entry.Dir {
 			continue
 		}
-		_, err := directory.Lstat(entry.Path)
-		if err == nil {
-			return C.ZC_OUTPUT_EXISTS
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return C.ZC_OUTPUT_ERROR
+		info, err := directory.Lstat(entry.Path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return nil, C.ZC_OUTPUT_ERROR
+		case !overwrite || !info.Mode().IsRegular():
+			return nil, C.ZC_OUTPUT_EXISTS
+		default:
+			if replacements == nil {
+				replacements = make(map[int]os.FileInfo)
+			}
+			replacements[i] = info
 		}
 	}
 	for _, name := range missing {
 		err := directory.Mkdir(name, 0700)
 		if errors.Is(err, os.ErrExist) {
-			return C.ZC_OUTPUT_EXISTS
+			return nil, C.ZC_OUTPUT_EXISTS
 		}
 		if err != nil {
-			return C.ZC_OUTPUT_ERROR
+			return nil, C.ZC_OUTPUT_ERROR
 		}
 	}
-	return C.ZC_OK
+	return replacements, C.ZC_OK
 }
 
 func stageFile(directory *os.Root, name string, write func(*os.File) C.int) (string, C.int) {

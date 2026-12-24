@@ -66,7 +66,7 @@ func verifyZoneSeal(block cipher.Block, seal zoneSeal) bool {
 	return paddingMatches&subtle.ConstantTimeCompare(mac.Sum(tag[:0]), seal.tag) == 1
 }
 
-func exportZone(source *os.Root, control zoneControl, block cipher.Block, destination string) C.int {
+func exportZone(source *os.Root, control zoneControl, block cipher.Block, destination string, overwrite bool) C.int {
 	entries, err := listZoneFiles(source, control)
 	if err != nil {
 		return archiveError(err)
@@ -76,7 +76,7 @@ func exportZone(source *os.Root, control zoneControl, block cipher.Block, destin
 		return status
 	}
 	defer output.Close()
-	return publishEntries(output, entries, func(i int) (string, C.int) {
+	return publishEntries(output, entries, overwrite, func(i int) (string, C.int) {
 		entry := entries[i]
 		input, info, err := openZoneFile(source, entry.Path)
 		if err != nil || !zoneFileUnchanged(info, entry) {
