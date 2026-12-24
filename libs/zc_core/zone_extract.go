@@ -156,6 +156,11 @@ func listZoneFiles(root *os.Root, control zoneControl) ([]zed.Entry, error) {
 	var entries []zed.Entry
 	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
+			if name != "." && entry != nil && entry.IsDir() && errors.Is(err, fs.ErrPermission) {
+				// WalkDir reports the read error immediately after visiting the directory.
+				entries = entries[:len(entries)-1]
+				return fs.SkipDir
+			}
 			return err
 		}
 		if !validOutputName(entry.Name()) || (!entry.IsDir() && !entry.Type().IsRegular()) {

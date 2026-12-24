@@ -54,6 +54,39 @@ func authenticatedZoneFixture(t *testing.T) (plain, key []byte, identity *rsa.Pr
 	return bytes.Join(records, nil), key, identity
 }
 
+func TestListZoneFilesSkipsUnreadableDirectory(t *testing.T) {
+	source := t.TempDir()
+	blocked := filepath.Join(source, "System Volume Information")
+	if err := os.Mkdir(blocked, 0100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(blocked, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("filesystem allows reading the restricted directory")
+	} else if !errors.Is(err, fs.ErrPermission) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "readable.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openZoneRoot(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	entries, err := listZoneFiles(root, zoneControl{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Path != "readable.txt" {
+		t.Fatalf("unexpected zone entries: %v", entries)
+	}
+}
+
 func TestZoneSealAuthentication(t *testing.T) {
 	plain, _, identity := authenticatedZoneFixture(t)
 	control, err := parseZoneControl(plain)
