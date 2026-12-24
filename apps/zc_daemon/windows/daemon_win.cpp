@@ -66,6 +66,8 @@ bool readStdinLine(std::string& line) {
 } // namespace
 
 int runWindowsDaemon() {
+    // Also detach when invoked through an older startup entry or from a shell.
+    FreeConsole();
     WindowsVolumeMonitor monitor;
     ProcessWorkerLauncher launcher;
     Supervisor supervisor(monitor, launcher, SupervisorOptions{

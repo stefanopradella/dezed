@@ -231,7 +231,7 @@ Build on Windows with WinFsp and NSIS installed (or cross-compile `dezed.exe` an
 .\packaging\windows\build-installer.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp"
 ```
 
-The installer checks for the WinFsp runtime (the CLI works without WinFsp), appends the install directory to the user `PATH` without disturbing unrelated entries, presents an opt-in dialog for starting `dezed --run-daemon` at sign-in, and preserves `%USERPROFILE%\.config\dezed\config.json` and shared WinFsp drivers on uninstall.
+The installer checks for the WinFsp runtime (the CLI works without WinFsp), appends the install directory to the user `PATH` without disturbing unrelated entries, presents an opt-in dialog for starting `dezed-daemon.exe` at sign-in without a terminal window, and preserves `%USERPROFILE%\.config\dezed\config.json` and shared WinFsp drivers on uninstall. Both `dezed.exe` and `dezed-daemon.exe` must be included when packaging a cross-compiled build. To start the daemon manually without a terminal, run `dezed-daemon.exe`.
 
 ### Install from source
 

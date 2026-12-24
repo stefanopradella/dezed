@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <sddl.h>
 
 #include "drive_letter.hpp"
 #include "winfsp_mount.hpp"
@@ -132,6 +133,8 @@ struct WinFspContext {
     zc_zone_handle zone = 0;
     bool writable = false;
     std::wstring label;
+    decltype(&FspFileSystemAddDirInfo) addDirInfo = nullptr;
+    PSECURITY_DESCRIPTOR security = nullptr;
 };
 
 struct OpenNode {
@@ -158,8 +161,25 @@ NTSTATUS getVolumeInfo(FSP_FILE_SYSTEM* fs, FSP_FSCTL_VOLUME_INFO* info) {
     return STATUS_SUCCESS;
 }
 
+NTSTATUS getSecurity(FSP_FILE_SYSTEM* fs, PVOID, PSECURITY_DESCRIPTOR security,
+                     SIZE_T* size) {
+    if (!size) {
+        return STATUS_SUCCESS;
+    }
+    const SIZE_T required = GetSecurityDescriptorLength(ctxOf(fs)->security);
+    const SIZE_T capacity = *size;
+    *size = required;
+    if (capacity < required) {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    if (security) {
+        std::memcpy(security, ctxOf(fs)->security, required);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS getSecurityByName(FSP_FILE_SYSTEM* fs, PWSTR fileName, PUINT32 attributes,
-                           PSECURITY_DESCRIPTOR, SIZE_T*) {
+                           PSECURITY_DESCRIPTOR security, SIZE_T* size) {
     zc_zone_entry entry{};
     const std::string path = wideToUtf8Path(fileName);
     const int st = zc_zone_stat(ctxOf(fs)->zone, path.c_str(), &entry);
@@ -169,7 +189,7 @@ NTSTATUS getSecurityByName(FSP_FILE_SYSTEM* fs, PWSTR fileName, PUINT32 attribut
     if (attributes) {
         *attributes = entry.is_directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
     }
-    return STATUS_SUCCESS;
+    return getSecurity(fs, nullptr, security, size);
 }
 
 NTSTATUS openNode(FSP_FILE_SYSTEM* fs, PWSTR fileName, UINT32, UINT32,
@@ -333,6 +353,21 @@ NTSTATUS setFileSize(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT64 newSize, BOOLEAN
     return getFileInfo(fs, nodeCtx, info);
 }
 
+NTSTATUS overwriteNode(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, UINT32, BOOLEAN,
+                       UINT64, FSP_FSCTL_FILE_INFO* info) {
+    if (!ctxOf(fs)->writable) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    auto* node = static_cast<OpenNode*>(nodeCtx);
+    if (node->isDir) {
+        return STATUS_FILE_IS_A_DIRECTORY;
+    }
+    // Overwrite opens an existing file with empty contents. AllocationSize is
+    // a reservation hint, not the new end of file.
+    const int st = zc_zone_file_truncate(ctxOf(fs)->zone, node->file, 0);
+    return st == ZC_OK ? getFileInfo(fs, nodeCtx, info) : mapZoneStatus(st);
+}
+
 NTSTATUS renameNode(FSP_FILE_SYSTEM* fs, PVOID, PWSTR oldName, PWSTR newName, BOOLEAN replaceIfExists) {
     const std::string oldPath = wideToUtf8Path(oldName);
     const std::string newPath = wideToUtf8Path(newName);
@@ -367,6 +402,7 @@ NTSTATUS readDirectory(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR, PWSTR marker,
     auto* ctx = ctxOf(fs);
     auto* node = static_cast<OpenNode*>(nodeCtx);
     std::array<char, 512> nameBuf{};
+    *bytesTransferred = 0;
     std::array<BYTE, sizeof(FSP_FSCTL_DIR_INFO) + 512 * sizeof(WCHAR)> dirEntryBuf{};
     bool pastMarker = (marker == nullptr || marker[0] == L'\0');
     const std::wstring markerW = marker ? marker : L"";
@@ -391,12 +427,33 @@ NTSTATUS readDirectory(FSP_FILE_SYSTEM* fs, PVOID nodeCtx, PWSTR, PWSTR marker,
         dirInfo->Size = static_cast<UINT16>(sizeof(FSP_FSCTL_DIR_INFO) + wideName.size() * sizeof(WCHAR));
         fillFileInfo(entry, &dirInfo->FileInfo);
         std::memcpy(dirInfo->FileNameBuf, wideName.data(), wideName.size() * sizeof(WCHAR));
-        if (!FspFileSystemAddDirInfo(dirInfo, buffer, length, bytesTransferred)) {
+        if (!ctx->addDirInfo(dirInfo, buffer, length, bytesTransferred)) {
             return STATUS_SUCCESS;
         }
     }
-    FspFileSystemAddDirInfo(nullptr, buffer, length, bytesTransferred);
+    ctx->addDirInfo(nullptr, buffer, length, bytesTransferred);
     return STATUS_SUCCESS;
+}
+
+FSP_FILE_SYSTEM_INTERFACE makeWinFspInterface() {
+    FSP_FILE_SYSTEM_INTERFACE iface{};
+    iface.GetVolumeInfo = getVolumeInfo;
+    iface.GetSecurityByName = getSecurityByName;
+    iface.GetSecurity = getSecurity;
+    iface.Open = openNode;
+    iface.Create = createNode;
+    iface.Overwrite = overwriteNode;
+    iface.Close = closeNode;
+    iface.Read = readNode;
+    iface.Write = writeNode;
+    iface.Flush = flushNode;
+    iface.GetFileInfo = getFileInfo;
+    iface.SetFileSize = setFileSize;
+    iface.Rename = renameNode;
+    iface.CanDelete = canDelete;
+    iface.Cleanup = cleanupNode;
+    iface.ReadDirectory = readDirectory;
+    return iface;
 }
 
 #endif // DEZED_WINFSP
@@ -439,7 +496,9 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     const auto pStart = reinterpret_cast<StartFn>(GetProcAddress(dll, "FspFileSystemStartDispatcher"));
     const auto pStop = reinterpret_cast<StopFn>(GetProcAddress(dll, "FspFileSystemStopDispatcher"));
     const auto pDelete = reinterpret_cast<DeleteFn>(GetProcAddress(dll, "FspFileSystemDelete"));
-    if (!pCreate || !pSetMount || !pStart || !pStop || !pDelete) {
+    const auto pAddDirInfo = reinterpret_cast<decltype(&FspFileSystemAddDirInfo)>(
+        GetProcAddress(dll, "FspFileSystemAddDirInfo"));
+    if (!pCreate || !pSetMount || !pStart || !pStop || !pDelete || !pAddDirInfo) {
         FreeLibrary(dll);
         errorMessage = "WinFsp DLL is missing required entry points";
         return 1;
@@ -449,11 +508,45 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     if (!options.writable) {
         label += " (Read-Only)";
     }
-    WinFspContext ctx{zone, options.writable, utf8ToWide(label)};
+    WinFspContext ctx{zone, options.writable, utf8ToWide(label), pAddDirInfo};
+
+    // This per-user mount has one fixed descriptor for all entries. Restrict it
+    // to the current user and SYSTEM; ZoneCentral does not store Windows ACLs.
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        FreeLibrary(dll);
+        errorMessage = "could not query mount owner";
+        return 1;
+    }
+    DWORD tokenSize = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &tokenSize);
+    std::vector<BYTE> tokenInfo(tokenSize);
+    const BOOL gotUser = GetTokenInformation(token, TokenUser, tokenInfo.data(), tokenSize, &tokenSize);
+    CloseHandle(token);
+    LPWSTR sid = nullptr;
+    if (!gotUser || !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(tokenInfo.data())->User.Sid, &sid)) {
+        FreeLibrary(dll);
+        errorMessage = "could not determine mount owner";
+        return 1;
+    }
+    const std::wstring sddl = std::wstring(L"O:") + sid + L"G:" + sid +
+        L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")";
+    LocalFree(sid);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &ctx.security, nullptr)) {
+        FreeLibrary(dll);
+        errorMessage = "could not create mount security descriptor";
+        return 1;
+    }
+    struct SecurityGuard {
+        PSECURITY_DESCRIPTOR value;
+        ~SecurityGuard() { LocalFree(value); }
+    } securityGuard{ctx.security};
 
     FSP_FSCTL_VOLUME_PARAMS params{};
     params.SectorSize = 512;
     params.SectorsPerAllocationUnit = 8;
+    params.MaxComponentLength = 255;
     params.VolumeSerialNumber = 0x5A434544;
     params.FileInfoTimeout = 1000;
     params.CaseSensitiveSearch = 0;
@@ -463,21 +556,7 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     params.PostCleanupWhenModifiedOnly = 1;
     wcscpy_s(params.FileSystemName, L"dezed");
 
-    FSP_FILE_SYSTEM_INTERFACE iface{};
-    iface.GetVolumeInfo = getVolumeInfo;
-    iface.GetSecurityByName = getSecurityByName;
-    iface.Open = openNode;
-    iface.Create = createNode;
-    iface.Close = closeNode;
-    iface.Read = readNode;
-    iface.Write = writeNode;
-    iface.Flush = flushNode;
-    iface.GetFileInfo = getFileInfo;
-    iface.SetFileSize = setFileSize;
-    iface.Rename = renameNode;
-    iface.CanDelete = canDelete;
-    iface.Cleanup = cleanupNode;
-    iface.ReadDirectory = readDirectory;
+    auto iface = makeWinFspInterface();
 
     FSP_FILE_SYSTEM* fs = nullptr;
     const NTSTATUS created = pCreate(L"" FSP_FSCTL_DISK_DEVICE_NAME, &params, &iface, &fs);

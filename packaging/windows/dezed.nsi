@@ -10,6 +10,9 @@ Unicode True
 !ifndef OUT_FILE
   !define OUT_FILE "..\..\dist\dezed-${DEZED_VERSION}-setup-x64.exe"
 !endif
+!ifndef DEZED_DAEMON_EXE
+  !define DEZED_DAEMON_EXE "..\..\build\win-daemon\dezed-daemon.exe"
+!endif
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -110,6 +113,7 @@ FunctionEnd
 Section "dezed" SecMain
   SetOutPath "$INSTDIR"
   File "${DEZED_EXE}"
+  File "${DEZED_DAEMON_EXE}"
   File "..\..\LICENSE"
   File "..\..\README.md"
 
@@ -129,7 +133,7 @@ Section "dezed" SecMain
     "Start the dezed USB auto-mount daemon automatically when you sign in to Windows?" \
     IDYES enable_startup IDNO disable_startup
   enable_startup:
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed" '"$INSTDIR\dezed.exe" --run-daemon'
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed" '"$INSTDIR\dezed-daemon.exe"'
     Goto done_startup
   disable_startup:
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
@@ -146,6 +150,7 @@ Section "Uninstall"
   nsExec::ExecToStack '"$INSTDIR\dezed.exe" --lock'
 
   Delete "$INSTDIR\dezed.exe"
+  Delete "$INSTDIR\dezed-daemon.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\Uninstall.exe"

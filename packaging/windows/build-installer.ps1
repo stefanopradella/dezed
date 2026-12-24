@@ -16,6 +16,7 @@ if (-not (Test-Path $exe)) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $version = (Select-String -Path CMakeLists.txt -Pattern '^project\(dezed VERSION ([0-9.]+)').Matches.Groups[1].Value
 $outFile = Join-Path $OutDir "dezed-$version-setup-x64.exe"
+$daemonExe = Join-Path (Split-Path $exe) "dezed-daemon.exe"
 
-makensis "/DDEZED_VERSION=$version" "/DDEZED_EXE=$exe" "/DOUT_FILE=$outFile" packaging/windows/dezed.nsi
+makensis "/DDEZED_VERSION=$version" "/DDEZED_EXE=$exe" "/DDEZED_DAEMON_EXE=$daemonExe" "/DOUT_FILE=$outFile" packaging/windows/dezed.nsi
 Write-Host "Built $outFile"
