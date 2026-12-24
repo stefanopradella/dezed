@@ -9,9 +9,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
+
+#undef assert
+#define assert(cond) do { if (!(cond)) { std::cerr << "CHECK failed at line " << __LINE__ << ": " #cond "\n"; std::abort(); } } while (0)
 
 namespace fs = std::filesystem;
 

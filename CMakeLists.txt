@@ -72,6 +72,23 @@ if(DEZED_SANITIZERS)
     target_compile_options(dezed_common PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
 endif()
 
+add_library(dezed_daemon_core STATIC
+    apps/zc_daemon/supervisor.cpp
+    apps/zc_daemon/worker_ipc.cpp
+    apps/zc_daemon/worker.cpp
+)
+target_compile_features(dezed_daemon_core PUBLIC cxx_std_20)
+target_include_directories(dezed_daemon_core PUBLIC apps/zc_daemon)
+target_link_libraries(dezed_daemon_core PUBLIC dezed_common)
+if(MSVC)
+    target_compile_options(dezed_daemon_core PRIVATE /W4)
+else()
+    target_compile_options(dezed_daemon_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(DEZED_SANITIZERS)
+    target_compile_options(dezed_daemon_core PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+endif()
+
 add_executable(dezed apps/zc_cli/main.cpp)
 target_compile_features(dezed PRIVATE cxx_std_20)
 target_link_libraries(dezed PRIVATE dezed_common Threads::Threads)
@@ -110,6 +127,14 @@ if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
         target_link_options(unit_unlock_config PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME unit_unlock_config COMMAND unit_unlock_config)
+
+    add_executable(unit_supervisor tests/unit/test_supervisor.cpp)
+    target_link_libraries(unit_supervisor PRIVATE dezed_daemon_core)
+    if(DEZED_SANITIZERS)
+        target_compile_options(unit_supervisor PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(unit_supervisor PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME unit_supervisor COMMAND unit_supervisor)
 
     add_test(NAME cli_help COMMAND dezed --help)
     if(UNIX)
