@@ -59,6 +59,14 @@ int main() {
     CHECK(!isProtectedZonePath("sub/user.zaf"));
     CHECK(!isProtectedZonePath("Prova1.txt"));
 
+    // Verify Explorer left-bar drive registration metadata helpers.
+    CHECK(explorerDriveClsid('X') == L"{7D4E8C10-5A3B-4E21-9F60-000000000058}");
+    CHECK(explorerDriveClsid('Y') == L"{7D4E8C10-5A3B-4E21-9F60-000000000059}");
+    CHECK(explorerDriveClsid('Z') == L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}");
+    CHECK(explorerDriveClsid('C').empty());
+    CHECK(explorerDriveDisplayTitle(L"CRIPTATA", 'Y') == L"CRIPTATA (Y:)");
+    CHECK(explorerDriveDisplayTitle(L"", 'X') == L"ZoneCentral (X:)");
+
     INT64 sec = 0;
     INT32 nsec = 0;
     CHECK(!fileTimeToUnix(0, sec, nsec));

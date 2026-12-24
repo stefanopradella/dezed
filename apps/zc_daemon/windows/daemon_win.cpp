@@ -69,6 +69,7 @@ bool readStdinLine(std::string& line) {
 int runWindowsDaemon() {
     // Also detach when invoked through an older startup entry or from a shell.
     FreeConsole();
+    dezed::fs::cleanupStaleExplorerDriveEntries();
     WindowsVolumeMonitor monitor;
     ProcessWorkerLauncher launcher;
     Supervisor supervisor(monitor, launcher, SupervisorOptions{
@@ -84,11 +85,13 @@ int runWindowsDaemon() {
     HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stopEvent) {
         supervisor.stop();
+        dezed::fs::cleanupStaleExplorerDriveEntries();
         return 1;
     }
     WaitForSingleObject(stopEvent, INFINITE);
     CloseHandle(stopEvent);
     supervisor.stop();
+    dezed::fs::cleanupStaleExplorerDriveEntries();
     return 0;
 }
 

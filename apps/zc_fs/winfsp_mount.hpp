@@ -17,6 +17,7 @@ struct WinFspMountOptions {
 };
 
 bool isWinFspAvailable();
+void cleanupStaleExplorerDriveEntries();
 int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::string& errorMessage);
 
 } // namespace dezed::fs

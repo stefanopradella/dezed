@@ -24,6 +24,14 @@ InstallDir "$LOCALAPPDATA\Programs\dezed"
 InstallDirRegKey HKCU "Software\dezed" "InstallDir"
 RequestExecutionLevel user
 
+VIProductVersion "${DEZED_VERSION}.0"
+VIAddVersionKey "ProductName" "dezed"
+VIAddVersionKey "CompanyName" "Stefano Pradella"
+VIAddVersionKey "FileDescription" "dezed Installer"
+VIAddVersionKey "FileVersion" "${DEZED_VERSION}"
+VIAddVersionKey "ProductVersion" "${DEZED_VERSION}"
+VIAddVersionKey "LegalCopyright" "Stefano Pradella"
+
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -32,6 +40,70 @@ RequestExecutionLevel user
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+
+!define DEZED_EXPLORER_CLSID_X "{7D4E8C10-5A3B-4E21-9F60-000000000058}"
+!define DEZED_EXPLORER_CLSID_Y "{7D4E8C10-5A3B-4E21-9F60-000000000059}"
+!define DEZED_EXPLORER_CLSID_Z "{7D4E8C10-5A3B-4E21-9F60-00000000005A}"
+
+!macro CleanExplorerDriveEntry CLSID
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\${CLSID}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" "${CLSID}"
+  DeleteRegKey HKCU "Software\Classes\CLSID\${CLSID}"
+!macroend
+
+!macro CleanAllExplorerDriveEntries
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_X}"
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_Y}"
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_Z}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+!macro CheckDezedRunning OutVar
+  StrCpy ${OutVar} "0"
+  nsExec::ExecToStack 'cmd.exe /C tasklist /NH /FO CSV /FI "IMAGENAME eq dezed.exe" | findstr /I /B "\"dezed.exe\""'
+  Pop $0
+  Pop $1
+  ${If} $0 == "0"
+    StrCpy ${OutVar} "1"
+  ${Else}
+    nsExec::ExecToStack 'cmd.exe /C tasklist /NH /FO CSV /FI "IMAGENAME eq dezed-daemon.exe" | findstr /I /B "\"dezed-daemon.exe\""'
+    Pop $0
+    Pop $1
+    ${If} $0 == "0"
+      StrCpy ${OutVar} "1"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro PromptCloseDezed ActionWord
+  !insertmacro CheckDezedRunning $2
+  ${If} $2 == "1"
+    MessageBox MB_YESNO|MB_ICONQUESTION \
+      "One or more instances of dezed are currently running and must be closed before ${ActionWord}.$\r$\n$\r$\nDo you want to close all running instances of dezed now?" \
+      IDYES +3 IDNO 0
+    MessageBox MB_ICONEXCLAMATION|MB_OK \
+      "Cancelled because running instances of dezed were not closed."
+    Abort "Running instances of dezed were not closed."
+
+    ${If} ${FileExists} "$INSTDIR\dezed.exe"
+      nsExec::ExecToStack '"$INSTDIR\dezed.exe" --lock'
+      Pop $0
+      Pop $1
+    ${EndIf}
+    nsExec::ExecToStack 'taskkill /F /IM dezed-daemon.exe /IM dezed.exe'
+    Pop $0
+    Pop $1
+    !insertmacro CleanAllExplorerDriveEntries
+    Sleep 600
+
+    !insertmacro CheckDezedRunning $2
+    ${If} $2 == "1"
+      MessageBox MB_ICONSTOP|MB_OK \
+        "Could not close all running instances of dezed. Please close them manually and try again."
+      Abort "Could not close all running instances of dezed."
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; Read user PATH without disturbing unrelated entries.
 Function AddToUserPath
@@ -111,6 +183,8 @@ Function .onInit
 FunctionEnd
 
 Section "dezed" SecMain
+  !insertmacro PromptCloseDezed "copying the new files"
+
   SetOutPath "$INSTDIR"
   File "${DEZED_EXE}"
   File "${DEZED_DAEMON_EXE}"
@@ -123,6 +197,7 @@ Section "dezed" SecMain
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "DisplayName" "dezed"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "DisplayVersion" "${DEZED_VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "Publisher" "Stefano Pradella"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 
@@ -141,13 +216,20 @@ Section "dezed" SecMain
 SectionEnd
 
 Section "Uninstall"
-  ; Remove startup entry and uninstall metadata; preserve user config & shared WinFsp drivers.
+  !insertmacro PromptCloseDezed "uninstalling dezed"
+
+  ; Remove startup entry, Explorer sidebar entries, and uninstall metadata; preserve user config & shared WinFsp drivers.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed"
   DeleteRegKey HKCU "Software\dezed"
+  !insertmacro CleanAllExplorerDriveEntries
 
-  ; Stop running daemon/agent gracefully if present.
-  nsExec::ExecToStack '"$INSTDIR\dezed.exe" --lock'
+  ; Stop running agent gracefully if still present.
+  ${If} ${FileExists} "$INSTDIR\dezed.exe"
+    nsExec::ExecToStack '"$INSTDIR\dezed.exe" --lock'
+    Pop $0
+    Pop $1
+  ${EndIf}
 
   Delete "$INSTDIR\dezed.exe"
   Delete "$INSTDIR\dezed-daemon.exe"

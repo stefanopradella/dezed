@@ -135,7 +135,7 @@ if(DEZED_DAEMON)
             apps/zc_daemon/windows/daemon_win.cpp
         )
         target_include_directories(dezed PRIVATE apps/zc_fs)
-        target_link_libraries(dezed PRIVATE advapi32 user32 gdi32 setupapi)
+        target_link_libraries(dezed PRIVATE advapi32 user32 gdi32 setupapi shell32 ole32 uuid)
         if(DEZED_WINFSP_DIR AND EXISTS "${DEZED_WINFSP_DIR}/inc/winfsp/winfsp.h")
             target_include_directories(dezed PRIVATE "${DEZED_WINFSP_DIR}/inc")
             target_compile_definitions(dezed PRIVATE DEZED_WINFSP)

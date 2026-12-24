@@ -1,7 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <knownfolders.h>
 #include <sddl.h>
+#include <shlobj.h>
 
 #include "drive_letter.hpp"
 #include "winfsp_mount.hpp"
@@ -46,6 +48,127 @@ std::wstring queryWinFspDllPath() {
         }
     }
     return L"winfsp-x64.dll";
+}
+
+std::wstring explorerDriveClsid(char letter) {
+    switch (letter) {
+    case 'X': return L"{7D4E8C10-5A3B-4E21-9F60-000000000058}";
+    case 'Y': return L"{7D4E8C10-5A3B-4E21-9F60-000000000059}";
+    case 'Z': return L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}";
+    default: return {};
+    }
+}
+
+std::wstring explorerDriveDisplayTitle(const std::wstring& label, char letter) {
+    const std::wstring base = label.empty() ? L"ZoneCentral" : label;
+    std::wstring title = base;
+    title += L" (";
+    title.push_back(static_cast<wchar_t>(letter));
+    title += L":)";
+    return title;
+}
+
+bool setRegStringValue(HKEY root, const std::wstring& subkey, const wchar_t* name,
+                       const std::wstring& value, DWORD type = REG_SZ) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+    const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+    const LONG rc = RegSetValueExW(key, name, 0, type,
+                                   reinterpret_cast<const BYTE*>(value.c_str()), bytes);
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+bool setRegDwordValue(HKEY root, const std::wstring& subkey, const wchar_t* name, DWORD value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+    const LONG rc = RegSetValueExW(key, name, 0, REG_DWORD,
+                                   reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+void notifyShellKnownFolder(REFKNOWNFOLDERID folderId) {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderIDList(folderId, KF_FLAG_DEFAULT, nullptr, &pidl)) && pidl) {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, pidl, nullptr);
+        CoTaskMemFree(pidl);
+    }
+}
+
+void registerExplorerDriveEntry(char letter, const std::wstring& label) {
+    const std::wstring clsid = explorerDriveClsid(letter);
+    if (clsid.empty()) {
+        return;
+    }
+    const std::wstring title = explorerDriveDisplayTitle(label, letter);
+    const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
+    const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
+
+    // Register a per-user Shell Folder namespace entry pinned to File Explorer's
+    // left navigation pane while hidden from the Desktop itself.
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey, nullptr, title);
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"System.IsPinnedToNameSpaceTree", 1);
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"SortOrderIndex", 0x42);
+
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\DefaultIcon", nullptr,
+                      L"%SystemRoot%\\System32\\imageres.dll,-32", REG_EXPAND_SZ);
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\InProcServer32", nullptr,
+                      L"%SystemRoot%\\System32\\shell32.dll", REG_EXPAND_SZ);
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\InProcServer32", L"ThreadingModel", L"Both");
+
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\Instance", L"CLSID",
+                      L"{0E5AAE11-A475-4c5b-AB00-C66DE400274E}");
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\Instance\\InitPropertyBag", L"Attributes", 0x11);
+    setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\Instance\\InitPropertyBag",
+                      L"TargetFolderPath", rootPath);
+
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\ShellFolder", L"FolderValueFlags", 0x28);
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\ShellFolder", L"Attributes", 0xF080004Du);
+
+    setRegDwordValue(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+                     clsid.c_str(), 1);
+    setRegStringValue(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid,
+                      nullptr, title);
+
+    SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW, rootPath, nullptr);
+    notifyShellKnownFolder(FOLDERID_ComputerFolder);
+    notifyShellKnownFolder(FOLDERID_Desktop);
+}
+
+void unregisterExplorerDriveEntry(char letter, bool notifyShell) {
+    const std::wstring clsid = explorerDriveClsid(letter);
+    if (clsid.empty()) {
+        return;
+    }
+    const std::wstring nsKey =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
+    const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
+    RegDeleteTreeW(HKEY_CURRENT_USER, nsKey.c_str());
+
+    HKEY hideKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+                      0, KEY_SET_VALUE, &hideKey) == ERROR_SUCCESS) {
+        RegDeleteValueW(hideKey, clsid.c_str());
+        RegCloseKey(hideKey);
+    }
+    RegDeleteTreeW(HKEY_CURRENT_USER, clsidKey.c_str());
+
+    if (notifyShell) {
+        const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
+        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW, rootPath, nullptr);
+        notifyShellKnownFolder(FOLDERID_ComputerFolder);
+        notifyShellKnownFolder(FOLDERID_Desktop);
+    }
 }
 
 #ifdef DEZED_WINFSP
@@ -891,6 +1014,28 @@ bool isWinFspAvailable() {
     return true;
 }
 
+void cleanupStaleExplorerDriveEntries() {
+    const DWORD logicalDrives = GetLogicalDrives();
+    bool removedAny = false;
+    for (const char letter : {'X', 'Y', 'Z'}) {
+        if ((logicalDrives & (1u << (letter - 'A'))) == 0) {
+            const std::wstring clsid = explorerDriveClsid(letter);
+            const std::wstring nsKey =
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
+            HKEY probe = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, nsKey.c_str(), 0, KEY_READ, &probe) == ERROR_SUCCESS) {
+                RegCloseKey(probe);
+                unregisterExplorerDriveEntry(letter, false);
+                removedAny = true;
+            }
+        }
+    }
+    if (removedAny) {
+        notifyShellKnownFolder(FOLDERID_ComputerFolder);
+        notifyShellKnownFolder(FOLDERID_Desktop);
+    }
+}
+
 int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::string& errorMessage) {
 #ifndef DEZED_WINFSP
     (void)zone;
@@ -1010,6 +1155,9 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
         return 1;
     }
 
+    const char mountedLetter = alloc.mountPoint.empty() ? '\0' : alloc.mountPoint[0];
+    registerExplorerDriveEntry(mountedLetter, ctx.label);
+
     if (options.onReady) {
         options.onReady(alloc.mountPoint + "\\");
     }
@@ -1018,6 +1166,7 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     }
     pStop(fs);
     pDelete(fs);
+    unregisterExplorerDriveEntry(mountedLetter, true);
     FreeLibrary(dll);
     return 0;
 #endif
