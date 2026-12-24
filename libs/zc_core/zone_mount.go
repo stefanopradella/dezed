@@ -31,6 +31,11 @@ type mountedZoneFile struct {
 	block cipher.Block
 }
 
+type mountedZoneDir struct {
+	children []string
+	entries  map[string]mountedZoneEntry
+}
+
 type mountedZone struct {
 	entries  map[string]mountedZoneEntry
 	children map[string][]string
@@ -42,6 +47,7 @@ type mountedZone struct {
 	root  *os.Root
 	block cipher.Block
 	files map[uint64]mountedZoneFile
+	dirs  map[uint64]mountedZoneDir
 }
 
 var mountedZones sync.Map // uint64 -> *mountedZone
@@ -64,6 +70,7 @@ func indexMountedZone(root *os.Root, control zoneControl, block cipher.Block) (*
 		root:     root,
 		block:    block,
 		files:    make(map[uint64]mountedZoneFile),
+		dirs:     make(map[uint64]mountedZoneDir),
 	}
 	zone.entries["."] = mountedZoneEntry{Entry: zed.Entry{Path: ".", Dir: true, Modified: rootInfo.ModTime()}, linkCount: 2}
 	for _, entry := range entries {
@@ -156,6 +163,7 @@ func zc_zone_close(handle C.zc_zone_handle) C.int {
 	zone.root = nil
 	zone.block = nil
 	zone.files = nil
+	zone.dirs = nil
 	if closeErr != nil {
 		return C.ZC_INPUT_ERROR
 	}
@@ -320,5 +328,284 @@ func zc_zone_read(handle C.zc_zone_handle, file C.zc_zone_file, offset C.int64_t
 		return C.ZC_INPUT_ERROR
 	}
 	*bytesRead = C.size_t(n)
+	return C.ZC_OK
+}
+
+//export zc_zone_open_mode
+func zc_zone_open_mode(request C.zc_zaf_request, mode C.int, handle *C.zc_zone_handle) C.int {
+	if handle == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	*handle = 0
+	if mode == C.ZC_ZONE_OPEN_READ_ONLY {
+		return zc_zone_open(request, handle)
+	}
+	if mode == C.ZC_ZONE_OPEN_READ_WRITE {
+		return C.ZC_UNSUPPORTED
+	}
+	return C.ZC_INVALID_ARGUMENT
+}
+
+//export zc_zone_is_writable
+func zc_zone_is_writable(handle C.zc_zone_handle, writable *C.int) C.int {
+	if writable == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	*writable = 0
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_OK
+}
+
+//export zc_zone_dir_open
+func zc_zone_dir_open(handle C.zc_zone_handle, directory C.zc_zone_path, output *C.zc_zone_dir) C.int {
+	if output == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	*output = 0
+	if directory == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	dir := C.GoString(directory)
+	zone.mu.Lock()
+	defer zone.mu.Unlock()
+	if zone.root == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	indexed, ok := zone.entries[dir]
+	if !ok {
+		return C.ZC_ZONE_NOT_FOUND
+	}
+	if !indexed.Dir {
+		return C.ZC_ZONE_NOT_DIRECTORY
+	}
+	children := append([]string(nil), zone.children[dir]...)
+	entries := make(map[string]mountedZoneEntry, len(children))
+	for _, child := range children {
+		entries[child] = zone.entries[child]
+	}
+	id := nextZoneHandle.Add(1)
+	zone.dirs[id] = mountedZoneDir{children: children, entries: entries}
+	*output = C.zc_zone_dir(id)
+	return C.ZC_OK
+}
+
+//export zc_zone_dir_read
+func zc_zone_dir_read(handle C.zc_zone_handle, dir C.zc_zone_dir, index C.size_t,
+	name *C.char, capacity C.size_t, entry *C.zc_zone_entry) C.int {
+	if name == nil || capacity == 0 || capacity > math.MaxInt || entry == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	zone.mu.RLock()
+	defer zone.mu.RUnlock()
+	snapshot, ok := zone.dirs[uint64(dir)]
+	if !ok {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	if index >= C.size_t(len(snapshot.children)) {
+		return C.ZC_ZONE_END
+	}
+	child := snapshot.entries[snapshot.children[index]]
+	if C.size_t(len(child.Name)) >= capacity {
+		return C.ZC_ZONE_NAME_TOO_LONG
+	}
+	nameBytes := unsafe.Slice((*byte)(unsafe.Pointer(name)), len(child.Name)+1)
+	copy(nameBytes, child.Name)
+	nameBytes[len(child.Name)] = 0
+	setZoneEntry(entry, child)
+	return C.ZC_OK
+}
+
+//export zc_zone_dir_close
+func zc_zone_dir_close(handle C.zc_zone_handle, dir C.zc_zone_dir) C.int {
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	zone.mu.Lock()
+	defer zone.mu.Unlock()
+	if _, ok := zone.dirs[uint64(dir)]; !ok {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	delete(zone.dirs, uint64(dir))
+	return C.ZC_OK
+}
+
+//export zc_zone_file_open_flags
+func zc_zone_file_open_flags(handle C.zc_zone_handle, name C.zc_zone_path, flags C.int, output *C.zc_zone_file) C.int {
+	if output == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	*output = 0
+	if name == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if (flags & (C.ZC_ZONE_FILE_WRITE | C.ZC_ZONE_FILE_CREATE | C.ZC_ZONE_FILE_TRUNCATE | C.ZC_ZONE_FILE_EXCL)) != 0 {
+		if lookupMountedZone(handle) == nil {
+			return C.ZC_ZONE_BAD_HANDLE
+		}
+		return C.ZC_ZONE_READ_ONLY
+	}
+	return zc_zone_file_open(handle, name, output)
+}
+
+//export zc_zone_file_stat
+func zc_zone_file_stat(handle C.zc_zone_handle, file C.zc_zone_file, entry *C.zc_zone_entry) C.int {
+	if entry == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	zone.mu.RLock()
+	defer zone.mu.RUnlock()
+	opened, ok := zone.files[uint64(file)]
+	if !ok {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	setZoneEntry(entry, opened.entry)
+	return C.ZC_OK
+}
+
+//export zc_zone_write
+func zc_zone_write(handle C.zc_zone_handle, file C.zc_zone_file, offset C.int64_t,
+	input C.zc_zone_input, length C.size_t, bytesWritten *C.size_t) C.int {
+	if bytesWritten == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	*bytesWritten = 0
+	if offset < 0 || length > math.MaxInt || (input == nil && length != 0) {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	_ = file
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_file_truncate
+func zc_zone_file_truncate(handle C.zc_zone_handle, file C.zc_zone_file, size C.int64_t) C.int {
+	if size < 0 {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	_ = file
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_truncate
+func zc_zone_truncate(handle C.zc_zone_handle, name C.zc_zone_path, size C.int64_t) C.int {
+	if name == nil || size < 0 {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_file_flush
+func zc_zone_file_flush(handle C.zc_zone_handle, file C.zc_zone_file) C.int {
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	zone.mu.RLock()
+	defer zone.mu.RUnlock()
+	if _, ok := zone.files[uint64(file)]; !ok {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_OK
+}
+
+//export zc_zone_file_sync
+func zc_zone_file_sync(handle C.zc_zone_handle, file C.zc_zone_file) C.int {
+	zone := lookupMountedZone(handle)
+	if zone == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	zone.mu.RLock()
+	defer zone.mu.RUnlock()
+	if _, ok := zone.files[uint64(file)]; !ok {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_OK
+}
+
+//export zc_zone_mkdir
+func zc_zone_mkdir(handle C.zc_zone_handle, name C.zc_zone_path) C.int {
+	if name == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_unlink
+func zc_zone_unlink(handle C.zc_zone_handle, name C.zc_zone_path) C.int {
+	if name == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_rmdir
+func zc_zone_rmdir(handle C.zc_zone_handle, name C.zc_zone_path) C.int {
+	if name == nil {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_rename
+func zc_zone_rename(handle C.zc_zone_handle, oldName C.zc_zone_path, newName C.zc_zone_path, flags C.int) C.int {
+	if oldName == nil || newName == nil || (flags & ^C.ZC_ZONE_RENAME_NOREPLACE) != 0 {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_set_times
+func zc_zone_set_times(handle C.zc_zone_handle, name C.zc_zone_path,
+	modifiedSeconds C.int64_t, modifiedNanoseconds C.int32_t) C.int {
+	if name == nil || modifiedNanoseconds < 0 || modifiedNanoseconds >= 1000000000 {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	_ = modifiedSeconds
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
+	return C.ZC_ZONE_READ_ONLY
+}
+
+//export zc_zone_sync
+func zc_zone_sync(handle C.zc_zone_handle) C.int {
+	if lookupMountedZone(handle) == nil {
+		return C.ZC_ZONE_BAD_HANDLE
+	}
 	return C.ZC_OK
 }

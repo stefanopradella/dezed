@@ -31,6 +31,30 @@ enum {
     ZC_ZONE_BAD_HANDLE,
     ZC_ZONE_NAME_TOO_LONG,
     ZC_ZONE_ACCESS_DENIED,
+    ZC_ZONE_READ_ONLY,
+    ZC_ZONE_EXISTS,
+    ZC_ZONE_NOT_EMPTY,
+    ZC_ZONE_NO_SPACE,
+    ZC_ZONE_CONFLICT,
+    ZC_ZONE_CROSS_EXCLUSION,
+    ZC_ZONE_PROTECTED,
+};
+
+enum {
+    ZC_ZONE_OPEN_READ_ONLY = 0,
+    ZC_ZONE_OPEN_READ_WRITE = 1,
+};
+
+enum {
+    ZC_ZONE_FILE_READ = 1,
+    ZC_ZONE_FILE_WRITE = 2,
+    ZC_ZONE_FILE_CREATE = 4,
+    ZC_ZONE_FILE_TRUNCATE = 8,
+    ZC_ZONE_FILE_EXCL = 16,
+};
+
+enum {
+    ZC_ZONE_RENAME_NOREPLACE = 1,
 };
 
 typedef struct {
@@ -94,7 +118,9 @@ int zc_zaf_info(zc_zaf_request request, int redact, char **report);
 
 typedef uint64_t zc_zone_handle;
 typedef uint64_t zc_zone_file;
+typedef uint64_t zc_zone_dir;
 typedef const char *zc_zone_path;
+typedef const void *zc_zone_input;
 
 typedef struct {
     int64_t size;
@@ -129,6 +155,34 @@ int zc_zone_file_close(zc_zone_handle zone, zc_zone_file file);
  */
 int zc_zone_read(zc_zone_handle zone, zc_zone_file file, int64_t offset,
                 void *output, size_t capacity, size_t *bytes_read);
+
+/* Additive zone API for mode selection, stable directory snapshots, and
+ * bounded file/namespace mutations. Existing read-only entry points remain
+ * source- and behavior-compatible.
+ */
+int zc_zone_open_mode(zc_zaf_request request, int mode, zc_zone_handle *zone);
+int zc_zone_is_writable(zc_zone_handle zone, int *writable);
+
+int zc_zone_dir_open(zc_zone_handle zone, zc_zone_path directory, zc_zone_dir *dir);
+int zc_zone_dir_read(zc_zone_handle zone, zc_zone_dir dir, size_t index,
+                     char *name, size_t capacity, zc_zone_entry *entry);
+int zc_zone_dir_close(zc_zone_handle zone, zc_zone_dir dir);
+
+int zc_zone_file_open_flags(zc_zone_handle zone, zc_zone_path path, int flags, zc_zone_file *file);
+int zc_zone_file_stat(zc_zone_handle zone, zc_zone_file file, zc_zone_entry *entry);
+int zc_zone_write(zc_zone_handle zone, zc_zone_file file, int64_t offset,
+                  zc_zone_input input, size_t length, size_t *bytes_written);
+int zc_zone_file_truncate(zc_zone_handle zone, zc_zone_file file, int64_t size);
+int zc_zone_truncate(zc_zone_handle zone, zc_zone_path path, int64_t size);
+int zc_zone_file_flush(zc_zone_handle zone, zc_zone_file file);
+int zc_zone_file_sync(zc_zone_handle zone, zc_zone_file file);
+int zc_zone_mkdir(zc_zone_handle zone, zc_zone_path path);
+int zc_zone_unlink(zc_zone_handle zone, zc_zone_path path);
+int zc_zone_rmdir(zc_zone_handle zone, zc_zone_path path);
+int zc_zone_rename(zc_zone_handle zone, zc_zone_path old_path, zc_zone_path new_path, int flags);
+int zc_zone_set_times(zc_zone_handle zone, zc_zone_path path,
+                      int64_t modified_seconds, int32_t modified_nanoseconds);
+int zc_zone_sync(zc_zone_handle zone);
 
 #ifdef __cplusplus
 }

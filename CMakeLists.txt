@@ -3,6 +3,8 @@ project(dezed LANGUAGES C CXX)
 
 option(DEZED_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(DEZED_FUSE "Enable the Linux read-only ZoneCentral mount" OFF)
+option(DEZED_DAEMON "Enable the desktop USB auto-mount daemon" OFF)
+include(GNUInstallDirs)
 find_program(GO_EXECUTABLE go REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -78,6 +80,8 @@ if(DEZED_SANITIZERS)
     target_compile_options(dezed PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(dezed PRIVATE -fsanitize=address,undefined)
 endif()
+
+install(TARGETS dezed RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 include(CTest)
 if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
