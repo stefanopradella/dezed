@@ -32,7 +32,11 @@ int runMountWorkerSession(const WorkerStartRequest& request,
 
     const DaemonConfigResult config = deps.loadConfig
                                           ? deps.loadConfig()
-                                          : loadDaemonConfig(defaultDaemonConfigPath());
+                                          : [&] {
+                                                const auto cfgPath = defaultDaemonConfigPath();
+                                                (void)ensureDefaultDaemonConfig(cfgPath);
+                                                return loadDaemonConfig(cfgPath);
+                                            }();
     const bool allowCache = config.valid && !config.bypassCache;
 
     const std::filesystem::path sourceRoot(request.mountRoot);
@@ -78,11 +82,22 @@ int runMountWorkerSession(const WorkerStartRequest& request,
     const auto closeZone = deps.closeZone ? deps.closeZone : [](zc_zone_handle h) { return zc_zone_close(h); };
 
     zc_zone_handle zone = 0;
+    zc_zone_handle preopenedZone = 0;
+    std::string preopenedKeyPath;
     MountMode activeMode = request.requestedMode;
+    const auto openWithFallback = [&](const zc_zaf_request& req, zc_zone_handle* out) -> int {
+        int st = openZone(req, activeMode, out);
+        if (st == ZC_UNSUPPORTED && activeMode == MountMode::readWrite) {
+            activeMode = MountMode::readOnly;
+            st = openZone(req, activeMode, out);
+        }
+        return st;
+    };
     const ZoneUnlockOptions unlockOptions{
         .allowCacheRead = allowCache,
         .allowCacheWrite = allowCache,
         .promptOnStaleCache = true,
+        .retryOnWrongPassword = !prompter.supportsInlineValidation(),
         .ttlSeconds = config.ttlSeconds,
     };
 
@@ -92,15 +107,54 @@ int runMountWorkerSession(const WorkerStartRequest& request,
             if (isStopped()) {
                 return UnlockPromptStatus::cancelled;
             }
-            const PromptRequest promptReq{
+            const std::string promptLabel = !request.label.empty()
+                                                ? request.label
+                                                : (!sourceRoot.filename().string().empty()
+                                                       ? sourceRoot.filename().string()
+                                                       : request.mountRoot);
+            PromptRequest promptReq{
                 .title = "Unlock ZoneCentral Volume",
                 .message = retryAfterStale
-                               ? "Cached password failed. Enter your ZoneCentral password:"
+                               ? "Incorrect or stale password. Enter your ZoneCentral password:"
                                : "Enter your ZoneCentral password:",
-                .volumeLabel = request.label.empty() ? sourceRoot.filename().string() : request.label,
+                .volumeLabel = promptLabel,
                 .readOnly = !request.sourceWritable || request.requestedMode == MountMode::readOnly,
                 .retry = retryAfterStale,
+                .validate = {},
             };
+            if (prompter.supportsInlineValidation()) {
+                promptReq.validate = [&](const PasswordBuffer<char>& candidatePassword) -> PromptValidationResult {
+                    if (isStopped()) {
+                        return PromptValidationResult::error;
+                    }
+                    if (preopenedZone != 0) {
+                        closeZone(preopenedZone);
+                        preopenedZone = 0;
+                        preopenedKeyPath.clear();
+                    }
+                    for (const auto& key : discovery.candidates) {
+                        const zc_zaf_request zreq{
+                            request.mountRoot.c_str(),
+                            key.path.c_str(),
+                            candidatePassword.data.data(),
+                            candidatePassword.size,
+                            key.scope.data(),
+                            nullptr,
+                        };
+                        zc_zone_handle opened = 0;
+                        const int st = openWithFallback(zreq, &opened);
+                        if (st == ZC_OK) {
+                            preopenedZone = opened;
+                            preopenedKeyPath = key.path;
+                            return PromptValidationResult::ok;
+                        }
+                        if (!shouldRetryZoneZaf(st)) {
+                            return PromptValidationResult::error;
+                        }
+                    }
+                    return PromptValidationResult::wrongPassword;
+                };
+            }
             const auto status = prompter.prompt(promptReq, password);
             if (status == PromptStatus::ok) {
                 return UnlockPromptStatus::ok;
@@ -111,15 +165,22 @@ int runMountWorkerSession(const WorkerStartRequest& request,
             return UnlockPromptStatus::error;
         },
         [&](const zc_zaf_request& req) -> int {
-            int st = openZone(req, activeMode, &zone);
-            if (st == ZC_UNSUPPORTED && activeMode == MountMode::readWrite) {
-                activeMode = MountMode::readOnly;
-                st = openZone(req, activeMode, &zone);
+            if (preopenedZone != 0) {
+                if (req.zaf_path != nullptr && preopenedKeyPath == req.zaf_path) {
+                    zone = preopenedZone;
+                    preopenedZone = 0;
+                    preopenedKeyPath.clear();
+                    return ZC_OK;
+                }
+                return ZC_WRONG_PASSWORD;
             }
-            return st;
+            return openWithFallback(req, &zone);
         });
 
     if (isStopped() || unlock.cancelled) {
+        if (preopenedZone != 0) {
+            closeZone(preopenedZone);
+        }
         if (zone != 0) {
             closeZone(zone);
         }
@@ -128,6 +189,9 @@ int runMountWorkerSession(const WorkerStartRequest& request,
     }
 
     if (!unlock.ok || zone == 0) {
+        if (preopenedZone != 0) {
+            closeZone(preopenedZone);
+        }
         emit(WorkerState::failed, MountMode::readOnly, {}, WorkerFailure::authenticationFailed,
              "could not unlock the ZoneCentral volume");
         return 0;

@@ -9,6 +9,7 @@ namespace dezed::daemon {
 
 class WindowsDesktopPrompter final : public PasswordPrompter {
 public:
+    bool supportsInlineValidation() const override { return true; }
     PromptStatus prompt(const PromptRequest& request, PasswordBuffer<char>& password) override;
     void cancel();
 

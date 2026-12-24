@@ -129,6 +129,7 @@ INT_PTR CALLBACK dialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             const int len = GetDlgItemTextW(hwnd, kCtrlEdit, wide.data.data(),
                                             static_cast<int>(wide.data.size()));
             SetDlgItemTextW(hwnd, kCtrlEdit, L"");
+            ctx->password->clear();
             if (len > 0) {
                 const int utf8Len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
                                                         wide.data.data(), len,
@@ -147,6 +148,40 @@ INT_PTR CALLBACK dialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 ctx->status = PromptStatus::ok;
             }
             wide.clear();
+            if (ctx->status == PromptStatus::ok && ctx->request && ctx->request->validate) {
+                HWND editCtrl = GetDlgItem(hwnd, kCtrlEdit);
+                HWND okCtrl = GetDlgItem(hwnd, IDOK);
+                if (editCtrl) EnableWindow(editCtrl, FALSE);
+                if (okCtrl) EnableWindow(okCtrl, FALSE);
+                const auto validation = ctx->request->validate(*ctx->password);
+                if (validation == PromptValidationResult::ok) {
+                    EndDialog(hwnd, IDOK);
+                    return TRUE;
+                }
+                ctx->password->clear();
+                if (editCtrl) EnableWindow(editCtrl, TRUE);
+                if (okCtrl) EnableWindow(okCtrl, TRUE);
+                if (ctx->cancelled->load()) {
+                    ctx->status = PromptStatus::cancelled;
+                    EndDialog(hwnd, IDCANCEL);
+                    return TRUE;
+                }
+                if (validation == PromptValidationResult::wrongPassword) {
+                    MessageBoxW(hwnd, L"Incorrect password. Please try again.",
+                                L"Unlock ZoneCentral Volume", MB_OK | MB_ICONERROR);
+                    if (ctx->cancelled->load()) {
+                        ctx->status = PromptStatus::cancelled;
+                        EndDialog(hwnd, IDCANCEL);
+                        return TRUE;
+                    }
+                    SetDlgItemTextW(hwnd, kCtrlEdit, L"");
+                    if (editCtrl) SetFocus(editCtrl);
+                    return TRUE;
+                }
+                ctx->status = PromptStatus::error;
+                EndDialog(hwnd, IDCANCEL);
+                return TRUE;
+            }
             EndDialog(hwnd, IDOK);
             return TRUE;
         }

@@ -59,8 +59,35 @@ std::wstring explorerDriveClsid(char letter) {
     }
 }
 
+DWORD explorerDriveSortOrder(char letter) {
+    switch (letter) {
+    case 'X': return 0x55;
+    case 'Y': return 0x56;
+    case 'Z': return 0x57;
+    default: return 0x55;
+    }
+}
+
+std::string formatWinFspVolumeLabel(std::string_view volumeLabel, bool writable) {
+    while (!volumeLabel.empty() &&
+           (volumeLabel.front() == ' ' || volumeLabel.front() == '\t' ||
+            volumeLabel.front() == '\r' || volumeLabel.front() == '\n')) {
+        volumeLabel.remove_prefix(1);
+    }
+    while (!volumeLabel.empty() &&
+           (volumeLabel.back() == ' ' || volumeLabel.back() == '\t' ||
+            volumeLabel.back() == '\r' || volumeLabel.back() == '\n')) {
+        volumeLabel.remove_suffix(1);
+    }
+    std::string label = volumeLabel.empty() ? "dezed" : ("dezed " + std::string(volumeLabel));
+    if (!writable) {
+        label += " (Read-Only)";
+    }
+    return label;
+}
+
 std::wstring explorerDriveDisplayTitle(const std::wstring& label, char letter) {
-    const std::wstring base = label.empty() ? L"ZoneCentral" : label;
+    const std::wstring base = label.empty() ? L"dezed" : label;
     std::wstring title = base;
     title += L" (";
     title.push_back(static_cast<wchar_t>(letter));
@@ -115,7 +142,7 @@ void registerExplorerDriveEntry(char letter, const std::wstring& label) {
     // left navigation pane while hidden from the Desktop itself.
     setRegStringValue(HKEY_CURRENT_USER, clsidKey, nullptr, title);
     setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"System.IsPinnedToNameSpaceTree", 1);
-    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"SortOrderIndex", 0x42);
+    setRegDwordValue(HKEY_CURRENT_USER, clsidKey, L"SortOrderIndex", explorerDriveSortOrder(letter));
 
     setRegStringValue(HKEY_CURRENT_USER, clsidKey + L"\\DefaultIcon", nullptr,
                       L"%SystemRoot%\\System32\\imageres.dll,-32", REG_EXPAND_SZ);
@@ -1070,10 +1097,7 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
         return 1;
     }
 
-    std::string label = options.displayLabel.empty() ? "ZoneCentral" : options.displayLabel;
-    if (!options.writable) {
-        label += " (Read-Only)";
-    }
+    const std::string label = formatWinFspVolumeLabel(options.displayLabel, options.writable);
     WinFspContext ctx{zone, options.writable, utf8ToWide(label), pAddDirInfo, nullptr,
                       utf8ToWide(options.sourceRoot)};
 

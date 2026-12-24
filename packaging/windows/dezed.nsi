@@ -35,6 +35,7 @@ VIAddVersionKey "LegalCopyright" "Stefano Pradella"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -183,6 +184,7 @@ Function .onInit
 FunctionEnd
 
 Section "dezed" SecMain
+  SectionIn RO
   !insertmacro PromptCloseDezed "copying the new files"
 
   SetOutPath "$INSTDIR"
@@ -203,17 +205,21 @@ Section "dezed" SecMain
 
   Call AddToUserPath
 
-  ; Opt-in start-at-sign-in dialog.
-  MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Start the dezed USB auto-mount daemon automatically when you sign in to Windows?" \
-    IDYES enable_startup IDNO disable_startup
-  enable_startup:
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed" '"$INSTDIR\dezed-daemon.exe"'
-    Goto done_startup
-  disable_startup:
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
-  done_startup:
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
 SectionEnd
+
+Section "Start dezed daemon automatically with Windows" SecStartup
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed" '"$INSTDIR\dezed-daemon.exe"'
+SectionEnd
+
+Section -StartDaemon
+  Exec '"$INSTDIR\dezed-daemon.exe"'
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Install the dezed CLI and Windows USB auto-mount daemon (required)."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} "Automatically launch dezed-daemon.exe when you sign in to Windows."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   !insertmacro PromptCloseDezed "uninstalling dezed"

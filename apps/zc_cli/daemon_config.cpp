@@ -7,6 +7,15 @@
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace dezed {
 namespace {
 
@@ -146,6 +155,61 @@ std::filesystem::path defaultDaemonConfigPath() {
         return {};
     }
     return std::filesystem::path(home) / ".config" / "dezed" / "config.json";
+#endif
+}
+
+bool ensureDefaultDaemonConfig(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (!ec && status.type() != std::filesystem::file_type::not_found) {
+        return true;
+    }
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        return false;
+    }
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return false;
+        }
+    }
+    static constexpr std::string_view kDefaultConfig = "{\n  \"ttl\": \"15m\"\n}\n";
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return GetLastError() == ERROR_FILE_EXISTS;
+    }
+    DWORD written = 0;
+    const BOOL ok = WriteFile(handle, kDefaultConfig.data(),
+                              static_cast<DWORD>(kDefaultConfig.size()), &written, nullptr);
+    CloseHandle(handle);
+    return ok != FALSE && written == kDefaultConfig.size();
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return errno == EEXIST;
+    }
+    std::string_view remaining = kDefaultConfig;
+    bool ok = true;
+    while (!remaining.empty()) {
+        const ssize_t n = ::write(fd, remaining.data(), remaining.size());
+        if (n > 0) {
+            remaining.remove_prefix(static_cast<std::size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            ok = false;
+            break;
+        }
+    }
+    if (::close(fd) != 0) {
+        ok = false;
+    }
+    return ok;
 #endif
 }
 

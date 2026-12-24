@@ -17,6 +17,7 @@ struct DaemonConfigResult {
 };
 
 std::filesystem::path defaultDaemonConfigPath();
+bool ensureDefaultDaemonConfig(const std::filesystem::path& path);
 DaemonConfigResult loadDaemonConfig(const std::filesystem::path& path);
 
 } // namespace dezed

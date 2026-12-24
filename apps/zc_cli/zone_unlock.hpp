@@ -66,6 +66,7 @@ struct ZoneUnlockOptions {
     bool allowCacheRead = true;
     bool allowCacheWrite = true;
     bool promptOnStaleCache = true;
+    bool retryOnWrongPassword = false;
     std::uint32_t ttlSeconds = session::DEFAULT_IDLE_SECONDS;
 };
 

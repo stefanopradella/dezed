@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include "daemon_config.hpp"
 #include "daemon_win.hpp"
 #include "desktop_prompt_win.hpp"
 #include "supervisor.hpp"
@@ -69,6 +70,7 @@ bool readStdinLine(std::string& line) {
 int runWindowsDaemon() {
     // Also detach when invoked through an older startup entry or from a shell.
     FreeConsole();
+    (void)dezed::ensureDefaultDaemonConfig(dezed::defaultDaemonConfigPath());
     dezed::fs::cleanupStaleExplorerDriveEntries();
     WindowsVolumeMonitor monitor;
     ProcessWorkerLauncher launcher;

@@ -64,8 +64,18 @@ int main() {
     CHECK(explorerDriveClsid('Y') == L"{7D4E8C10-5A3B-4E21-9F60-000000000059}");
     CHECK(explorerDriveClsid('Z') == L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}");
     CHECK(explorerDriveClsid('C').empty());
-    CHECK(explorerDriveDisplayTitle(L"CRIPTATA", 'Y') == L"CRIPTATA (Y:)");
-    CHECK(explorerDriveDisplayTitle(L"", 'X') == L"ZoneCentral (X:)");
+    CHECK(explorerDriveSortOrder('X') == 0x55);
+    CHECK(explorerDriveSortOrder('Y') == 0x56);
+    CHECK(explorerDriveSortOrder('Z') == 0x57);
+    CHECK(explorerDriveSortOrder('X') < explorerDriveSortOrder('Y'));
+    CHECK(explorerDriveSortOrder('Y') < explorerDriveSortOrder('Z'));
+    CHECK(formatWinFspVolumeLabel("", true) == "dezed");
+    CHECK(formatWinFspVolumeLabel("   ", true) == "dezed");
+    CHECK(formatWinFspVolumeLabel("CRIPTATA", true) == "dezed CRIPTATA");
+    CHECK(formatWinFspVolumeLabel("CRIPTATA", false) == "dezed CRIPTATA (Read-Only)");
+    CHECK(formatWinFspVolumeLabel("", false) == "dezed (Read-Only)");
+    CHECK(explorerDriveDisplayTitle(L"", 'X') == L"dezed (X:)");
+    CHECK(explorerDriveDisplayTitle(L"dezed CRIPTATA", 'Y') == L"dezed CRIPTATA (Y:)");
 
     INT64 sec = 0;
     INT32 nsec = 0;

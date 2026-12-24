@@ -158,6 +158,19 @@ void testDaemonConfig() {
         assert(defPath.parent_path().filename() == "dezed");
         assert(defPath.parent_path().parent_path().filename() == ".config");
     }
+
+    // ensureDefaultDaemonConfig creates missing nested directories/file with 15m default.
+    const auto autoCfgPath = temp.path / "nested" / "dezed" / "config.json";
+    assert(dezed::ensureDefaultDaemonConfig(autoCfgPath));
+    const auto autoLoaded = dezed::loadDaemonConfig(autoCfgPath);
+    assert(autoLoaded.valid && autoLoaded.filePresent && !autoLoaded.bypassCache);
+    assert(autoLoaded.ttlSeconds == session::DEFAULT_IDLE_SECONDS);
+
+    // Calling ensureDefaultDaemonConfig again must not overwrite existing config.
+    writeFile(autoCfgPath, R"({"ttl":"30m"})");
+    assert(dezed::ensureDefaultDaemonConfig(autoCfgPath));
+    const auto keptLoaded = dezed::loadDaemonConfig(autoCfgPath);
+    assert(keptLoaded.valid && keptLoaded.filePresent && keptLoaded.ttlSeconds == 1800);
 }
 
 void testDiscoveryAndUnlock() {

@@ -215,16 +215,22 @@ ZoneUnlockResult unlockZoneWithCandidates(const std::string& sourceUtf8,
         }
     }
 
-    password.clear();
-    const auto promptOutcome = promptFn(staleCache, password);
-    if (promptOutcome != UnlockPromptStatus::ok) {
-        result.cancelled = (promptOutcome == UnlockPromptStatus::cancelled);
-        result.coreStatus = ZC_INVALID_ARGUMENT;
-        return result;
-    }
+    bool wrongAttempt = false;
+    for (;;) {
+        password.clear();
+        const auto promptOutcome = promptFn(staleCache || wrongAttempt, password);
+        if (promptOutcome != UnlockPromptStatus::ok) {
+            result.cancelled = (promptOutcome == UnlockPromptStatus::cancelled);
+            result.coreStatus = ZC_INVALID_ARGUMENT;
+            return result;
+        }
 
-    result.coreStatus = tryKeys(false);
-    return result;
+        result.coreStatus = tryKeys(false);
+        if (result.ok || !options.retryOnWrongPassword || !shouldRetryZoneZaf(result.coreStatus)) {
+            return result;
+        }
+        wrongAttempt = true;
+    }
 }
 
 } // namespace dezed

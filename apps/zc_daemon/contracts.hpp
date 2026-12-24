@@ -112,17 +112,25 @@ enum class PromptStatus {
     error,
 };
 
+enum class PromptValidationResult {
+    ok,
+    wrongPassword,
+    error,
+};
+
 struct PromptRequest {
     std::string title;
     std::string message;
     std::string volumeLabel;
     bool readOnly = false;
     bool retry = false;
+    std::function<PromptValidationResult(const PasswordBuffer<char>&)> validate;
 };
 
 class PasswordPrompter {
 public:
     virtual ~PasswordPrompter() = default;
+    virtual bool supportsInlineValidation() const { return false; }
     virtual PromptStatus prompt(const PromptRequest& request, PasswordBuffer<char>& password) = 0;
 };
 

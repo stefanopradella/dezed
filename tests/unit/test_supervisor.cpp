@@ -309,6 +309,106 @@ void testWorkerSession() {
                                    .emit = [&](const WorkerEvent& ev) { emitted.push_back(ev); },
                                });
     CHECK(rc == 0 && emitted.size() == 1 && emitted[0].failure == WorkerFailure::notAZone);
+
+    // Inline validation retries wrong password in-place and reuses the preopened handle.
+    class InlineRetryPrompter final : public PasswordPrompter {
+    public:
+        bool supportsInlineValidation() const override { return true; }
+        int promptCalls = 0;
+        std::vector<PromptValidationResult> outcomes;
+        PromptStatus prompt(const PromptRequest& req, PasswordBuffer<char>& pw) override {
+            ++promptCalls;
+            CHECK(static_cast<bool>(req.validate));
+            pw.clear();
+            pw.data[0] = 'b'; pw.data[1] = 'a'; pw.data[2] = 'd'; pw.size = 3;
+            outcomes.push_back(req.validate(pw));
+            pw.clear();
+            pw.data[0] = 'o'; pw.data[1] = 'k'; pw.size = 2;
+            const auto second = req.validate(pw);
+            outcomes.push_back(second);
+            return second == PromptValidationResult::ok ? PromptStatus::ok : PromptStatus::error;
+        }
+    };
+
+    InlineRetryPrompter inlinePrompter;
+    int inlineOpenCalls = 0;
+    int inlineCloseCalls = 0;
+    int inlinePutCalls = 0;
+    class TrackingCache final : public dezed::SessionCache {
+    public:
+        int* puts = nullptr;
+        session::Result get(PasswordBuffer<char>&, std::span<const std::uint8_t>) override {
+            return session::Result::missing;
+        }
+        session::Result put(const PasswordBuffer<char>&, std::uint32_t, std::span<const std::uint8_t>) override {
+            ++(*puts);
+            return session::Result::ok;
+        }
+    };
+    TrackingCache trackingCache;
+    trackingCache.puts = &inlinePutCalls;
+    emitted.clear();
+    rc = runMountWorkerSession(req, inlinePrompter, mounter, trackingCache, WorkerDependencies{
+        .loadConfig = [] { return dezed::DaemonConfigResult{}; },
+        .prepareZaf = [](const zc_zaf_request&, std::uint8_t* scope) { scope[0] = 9; return ZC_OK; },
+        .openZone = [&](const zc_zaf_request& zreq, MountMode, zc_zone_handle* out) {
+            ++inlineOpenCalls;
+            if (std::string(zreq.password, zreq.password_length) == "ok") {
+                *out = 123;
+                return ZC_OK;
+            }
+            return ZC_WRONG_PASSWORD;
+        },
+        .syncZone = [](zc_zone_handle) { return ZC_OK; },
+        .closeZone = [&](zc_zone_handle h) { CHECK(h == 123); ++inlineCloseCalls; return ZC_OK; },
+        .emit = [&](const WorkerEvent& ev) { emitted.push_back(ev); },
+    });
+    CHECK(rc == 0 && inlinePrompter.promptCalls == 1);
+    CHECK(inlinePrompter.outcomes.size() == 2);
+    CHECK(inlinePrompter.outcomes[0] == PromptValidationResult::wrongPassword);
+    CHECK(inlinePrompter.outcomes[1] == PromptValidationResult::ok);
+    CHECK(inlineOpenCalls == 2); // 1 wrong + 1 right (handle reused, no duplicate open)
+    CHECK(inlineCloseCalls == 1 && inlinePutCalls == 1);
+    CHECK(emitted.size() == 2 && emitted[0].state == WorkerState::ready);
+
+    // Non-inline prompter retries with retry == true after wrong password.
+    class LoopRetryPrompter final : public PasswordPrompter {
+    public:
+        int calls = 0;
+        std::vector<bool> retries;
+        PromptStatus prompt(const PromptRequest& req, PasswordBuffer<char>& pw) override {
+            ++calls;
+            retries.push_back(req.retry);
+            pw.clear();
+            if (calls == 1) {
+                pw.data[0] = 'x'; pw.size = 1;
+            } else {
+                pw.data[0] = 'o'; pw.data[1] = 'k'; pw.size = 2;
+            }
+            return PromptStatus::ok;
+        }
+    };
+    LoopRetryPrompter loopPrompter;
+    inlinePutCalls = 0;
+    emitted.clear();
+    rc = runMountWorkerSession(req, loopPrompter, mounter, trackingCache, WorkerDependencies{
+        .loadConfig = [] { return dezed::DaemonConfigResult{}; },
+        .prepareZaf = [](const zc_zaf_request&, std::uint8_t* scope) { scope[0] = 11; return ZC_OK; },
+        .openZone = [&](const zc_zaf_request& zreq, MountMode, zc_zone_handle* out) {
+            if (std::string(zreq.password, zreq.password_length) == "ok") {
+                *out = 124;
+                return ZC_OK;
+            }
+            return ZC_WRONG_PASSWORD;
+        },
+        .syncZone = [](zc_zone_handle) { return ZC_OK; },
+        .closeZone = [](zc_zone_handle) { return ZC_OK; },
+        .emit = [&](const WorkerEvent& ev) { emitted.push_back(ev); },
+    });
+    CHECK(rc == 0 && loopPrompter.calls == 2);
+    CHECK(!loopPrompter.retries[0] && loopPrompter.retries[1]);
+    CHECK(inlinePutCalls == 1);
+    CHECK(emitted.size() == 2 && emitted[0].state == WorkerState::ready);
 }
 
 } // namespace

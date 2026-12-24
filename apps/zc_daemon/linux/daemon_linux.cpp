@@ -1,3 +1,4 @@
+#include "daemon_config.hpp"
 #include "daemon_linux.hpp"
 #include "desktop_prompt.hpp"
 #include "fuse_mount.hpp"
@@ -197,6 +198,7 @@ int runLinuxDaemon() {
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGHUP, &sa, nullptr);
+    (void)dezed::ensureDefaultDaemonConfig(dezed::defaultDaemonConfigPath());
 
     std::unique_ptr<VolumeMonitor> monitor;
     if (const char* fifo = std::getenv("DEZED_TEST_EVENT_FIFO"); fifo != nullptr && *fifo != '\0') {
@@ -271,6 +273,7 @@ int runLinuxMountWorker() {
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGHUP, &sa, nullptr);
+    (void)dezed::ensureDefaultDaemonConfig(dezed::defaultDaemonConfigPath());
 
     std::atomic<bool> stopFlag{false};
     std::atomic<bool> watcherDone{false};
