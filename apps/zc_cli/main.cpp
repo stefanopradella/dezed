@@ -8,6 +8,13 @@
 #ifdef DEZED_FUSE
 #include "fuse_mount.hpp"
 #endif
+#ifdef DEZED_DAEMON
+#ifdef _WIN32
+#include "windows/daemon_win.hpp"
+#else
+#include "linux/daemon_linux.hpp"
+#endif
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -539,6 +546,22 @@ int run(int argc, ArgumentCharacter** argv) {
     if (argc == 2 && matches(argv[1], "--run-agent")) {
         return session::runAgent();
     }
+#ifdef DEZED_DAEMON
+    if (argc == 2 && matches(argv[1], "--run-daemon")) {
+#ifdef _WIN32
+        return dezed::daemon::runWindowsDaemon();
+#else
+        return dezed::daemon::runLinuxDaemon();
+#endif
+    }
+    if (argc == 2 && matches(argv[1], "--run-mount-worker")) {
+#ifdef _WIN32
+        return dezed::daemon::runWindowsMountWorker();
+#else
+        return dezed::daemon::runLinuxMountWorker();
+#endif
+    }
+#endif
 
     ArgumentCharacter* sourcePath = nullptr;
     ArgumentCharacter* outputDirectory = nullptr;

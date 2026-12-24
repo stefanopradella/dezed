@@ -103,6 +103,23 @@ if(DEZED_FUSE)
     target_compile_definitions(dezed PRIVATE DEZED_FUSE)
     target_link_libraries(dezed PRIVATE PkgConfig::FUSE3)
 endif()
+if(DEZED_DAEMON)
+    target_link_libraries(dezed PRIVATE dezed_daemon_core)
+    target_compile_definitions(dezed PRIVATE DEZED_DAEMON)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(NOT DEZED_FUSE)
+            message(FATAL_ERROR "DEZED_DAEMON on Linux requires DEZED_FUSE=ON")
+        endif()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
+        target_sources(dezed PRIVATE
+            apps/zc_daemon/linux/gio_monitor.cpp
+            apps/zc_daemon/linux/desktop_prompt.cpp
+            apps/zc_daemon/linux/daemon_linux.cpp
+        )
+        target_link_libraries(dezed PRIVATE PkgConfig::GIO)
+    endif()
+endif()
 if(MSVC)
     target_compile_options(dezed PRIVATE /W4)
 else()
@@ -154,6 +171,25 @@ if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/mount.py"
                             "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
                 set_tests_properties(cli_mount PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+                    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+            endif()
+            if(DEZED_DAEMON AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(unit_linux_daemon tests/unit/test_linux_daemon.cpp
+                    apps/zc_fs/fuse_mount.cpp
+                    apps/zc_daemon/linux/desktop_prompt.cpp
+                )
+                target_include_directories(unit_linux_daemon PRIVATE apps/zc_fs apps/zc_daemon/linux)
+                target_link_libraries(unit_linux_daemon PRIVATE dezed_daemon_core PkgConfig::FUSE3)
+                if(DEZED_SANITIZERS)
+                    target_compile_options(unit_linux_daemon PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+                    target_link_options(unit_linux_daemon PRIVATE -fsanitize=address,undefined)
+                endif()
+                add_test(NAME unit_linux_daemon COMMAND unit_linux_daemon)
+
+                add_test(NAME daemon_linux
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/daemon_linux.py"
+                            "$<TARGET_FILE:dezed>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+                set_tests_properties(daemon_linux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
                     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
             endif()
         endif()
