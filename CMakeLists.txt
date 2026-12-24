@@ -34,6 +34,7 @@ add_custom_command(
     DEPENDS "${core_source}/extract.go" "${core_source}/info.go" "${core_source}/zaf.go"
             "${core_source}/zone.go" "${core_source}/zone_extract.go" "${core_source}/include/zc_core.h"
             "${core_source}/zone_mount.go" "${core_source}/zone_read.go"
+            "${core_source}/zone_write.go"
             "${core_source}/zone_read_unix.go" "${core_source}/zone_read_other.go"
             "${core_source}/go.mod" "${core_source}/go.sum"
     WORKING_DIRECTORY "${core_source}"
