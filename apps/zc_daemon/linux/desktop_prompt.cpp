@@ -70,7 +70,8 @@ PromptStatus LinuxDesktopPrompter::prompt(const PromptRequest& request, Password
         args = {exe, request.title, message};
     } else if (auto zenity = findExecutable("zenity"); !zenity.empty()) {
         exe = std::move(zenity);
-        args = {exe, "--password", "--title=" + request.title, "--text=" + message};
+        // Use --entry --hide-text so --text works on both Zenity 3 and Zenity 4.
+        args = {exe, "--entry", "--hide-text", "--title=" + request.title, "--text=" + message};
     } else if (auto kdialog = findExecutable("kdialog"); !kdialog.empty()) {
         exe = std::move(kdialog);
         args = {exe, "--title", request.title, "--password", message};

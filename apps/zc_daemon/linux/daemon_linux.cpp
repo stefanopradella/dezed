@@ -209,7 +209,18 @@ int runLinuxDaemon() {
     const bool enableRw = true;
     Supervisor supervisor(*monitor, launcher, SupervisorOptions{
         .isOwnMount = [](const VolumeDescriptor& v) { return isOwnDezedMountPath(v.mountRoot); },
-        .onEvent = nullptr,
+        .onEvent = [](const WorkerEvent& ev) {
+            if (ev.state == WorkerState::ready) {
+                std::cerr << "dezed-daemon: mounted volume ("
+                          << (ev.actualMode == MountMode::readWrite ? "rw" : "ro") << ")\n" << std::flush;
+            } else if (ev.state == WorkerState::cancelled) {
+                std::cerr << "dezed-daemon: unlock cancelled\n" << std::flush;
+            } else if (ev.state == WorkerState::stopped) {
+                std::cerr << "dezed-daemon: unmounted volume\n" << std::flush;
+            } else if (ev.state == WorkerState::failed && ev.failure != WorkerFailure::notAZone) {
+                std::cerr << "dezed-daemon: worker failed: " << ev.message << "\n" << std::flush;
+            }
+        },
         .onNotice = [](const WorkerEvent& ev) {
             if (!ev.message.empty()) {
                 notifyDesktop("ZoneCentral", ev.message);

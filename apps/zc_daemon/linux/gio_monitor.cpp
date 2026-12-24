@@ -47,7 +47,12 @@ bool findMountInfo(const fs::path& mountRoot, MountInfoEntry& result) {
     if (!in) {
         return false;
     }
-    const std::string target = mountRoot.lexically_normal().generic_string();
+    std::error_code ec;
+    fs::path resolved = fs::weakly_canonical(mountRoot, ec);
+    std::string target = (ec ? mountRoot.lexically_normal() : resolved).generic_string();
+    while (target.size() > 1 && target.back() == '/') {
+        target.pop_back();
+    }
     std::string line;
     std::size_t bestLen = 0;
     bool found = false;
@@ -279,9 +284,9 @@ bool GioVolumeMonitor::start(EventCallback onEvent) {
     }
 
     loopThread_ = std::thread([this] {
-        GMainContext* context = g_main_context_new();
-        g_main_context_push_thread_default(context);
-        GMainLoop* loop = g_main_loop_new(context, FALSE);
+        // GVolumeMonitor (GProxyVolumeMonitorUDisks2) dispatches its D-Bus signals
+        // on the global default GMainContext (nullptr).
+        GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
         {
             std::lock_guard lock(mutex_);
             loop_ = loop;
@@ -289,7 +294,7 @@ bool GioVolumeMonitor::start(EventCallback onEvent) {
 
         GSource* wakeSource = g_unix_fd_source_new(wakeupPipe_[0], G_IO_IN);
         g_source_set_callback(wakeSource, G_SOURCE_FUNC(onWakeupFd), loop, nullptr);
-        g_source_attach(wakeSource, context);
+        g_source_attach(wakeSource, nullptr);
         g_source_unref(wakeSource);
 
         GVolumeMonitor* monitor = g_volume_monitor_get();
@@ -358,8 +363,6 @@ bool GioVolumeMonitor::start(EventCallback onEvent) {
             loop_ = nullptr;
         }
         g_main_loop_unref(loop);
-        g_main_context_pop_thread_default(context);
-        g_main_context_unref(context);
     });
     return true;
 }
