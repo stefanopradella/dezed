@@ -4,6 +4,7 @@ project(dezed LANGUAGES C CXX)
 option(DEZED_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(DEZED_FUSE "Enable the Linux read-only ZoneCentral mount" OFF)
 option(DEZED_DAEMON "Enable the desktop USB auto-mount daemon" OFF)
+set(DEZED_WINFSP_DIR "" CACHE PATH "Path to WinFsp SDK directory containing inc/winfsp/winfsp.h")
 include(GNUInstallDirs)
 find_program(GO_EXECUTABLE go REQUIRED)
 find_package(Threads REQUIRED)
@@ -118,6 +119,20 @@ if(DEZED_DAEMON)
             apps/zc_daemon/linux/daemon_linux.cpp
         )
         target_link_libraries(dezed PRIVATE PkgConfig::GIO)
+    elseif(WIN32)
+        target_sources(dezed PRIVATE
+            apps/zc_fs/drive_letter.cpp
+            apps/zc_fs/winfsp_mount.cpp
+            apps/zc_daemon/windows/volume_monitor_win.cpp
+            apps/zc_daemon/windows/desktop_prompt_win.cpp
+            apps/zc_daemon/windows/daemon_win.cpp
+        )
+        target_include_directories(dezed PRIVATE apps/zc_fs)
+        target_link_libraries(dezed PRIVATE advapi32 user32 gdi32 setupapi)
+        if(DEZED_WINFSP_DIR AND EXISTS "${DEZED_WINFSP_DIR}/inc/winfsp/winfsp.h")
+            target_include_directories(dezed PRIVATE "${DEZED_WINFSP_DIR}/inc")
+            target_compile_definitions(dezed PRIVATE DEZED_WINFSP)
+        endif()
     endif()
 endif()
 if(MSVC)
@@ -152,6 +167,15 @@ if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
         target_link_options(unit_supervisor PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME unit_supervisor COMMAND unit_supervisor)
+
+    add_executable(unit_drive_letter tests/unit/test_drive_letter.cpp apps/zc_fs/drive_letter.cpp)
+    target_compile_features(unit_drive_letter PRIVATE cxx_std_20)
+    target_include_directories(unit_drive_letter PRIVATE apps/zc_fs)
+    if(DEZED_SANITIZERS)
+        target_compile_options(unit_drive_letter PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(unit_drive_letter PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME unit_drive_letter COMMAND unit_drive_letter)
 
     add_test(NAME cli_help COMMAND dezed --help)
     if(UNIX)
