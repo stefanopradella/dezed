@@ -186,6 +186,87 @@ Run `ctest --test-dir build/linux-fuse -R cli_mount --output-on-failure` for the
 
 Use `go -C libs/zc_core test -run '^$' -bench BenchmarkZoneReads -benchmem` to measure streaming export, sequential range reads, and random range reads on an in-memory test file.
 
+## Desktop USB daemon
+
+When built with `-DDEZED_DAEMON=ON`, `dezed` includes a per-user desktop daemon (`dezed --run-daemon`) that watches OS-mounted USB partitions. When a supported ZoneCentral partition is connected, it prompts once for the password via a masked desktop dialog (or reuses a matching ZAF-scoped cached password) and exposes a decrypted view:
+
+- **Ubuntu (GNOME / Nautilus):** mounted under `~/ZoneCentral Mounts/<label>` with collision-safe suffixes for identically labeled drives. Read-only media is labeled `<label> (Read-Only)`.
+- **Windows (Explorer):** mounted as the first available drive letter among `X:`, `Y:`, `Z:` using WinFsp.
+
+Writable media is mounted read-write so edits, saves, renames, and deletions synchronize directly to the encrypted backing zone without plaintext staging files. Control files (`.zcctl`), control backups (`ZONE.SAV`, `__*.ZC*`), and root `.zaf` key files are protected from modification.
+
+### Daemon configuration
+
+Create `~/.config/dezed/config.json` (on Windows, `%USERPROFILE%\.config\dezed\config.json`):
+
+```json
+{"ttl": "15m"}
+```
+
+The only supported key is `ttl` (duration string such as `"10s"`, `"15m"`, `"1h"`, `"24h"`, or bare integer seconds between `10` and `86400`). A missing file uses the `15m` default. An invalid config logs a redacted error and bypasses password caching for that unlock attempt. Manual CLI `--mount` remains read-only and independent of daemon configuration.
+
+## Installation and packaging
+
+### Ubuntu `.deb` package
+
+```sh
+sudo apt install build-essential cmake pkg-config fuse3 libfuse3-dev libglib2.0-dev zenity
+./packaging/linux/build-deb.sh
+./packaging/linux/test-deb.sh dist/dezed_1.1.0_amd64.deb
+sudo apt install ./dist/dezed_1.1.0_amd64.deb
+```
+
+The `.deb` installs `/usr/bin/dezed` on `PATH` and registers the `dezed-daemon.service` systemd user unit activated by `graphical-session.target`. To manage the service manually:
+
+```sh
+systemctl --user status dezed-daemon.service
+systemctl --user restart dezed-daemon.service
+```
+
+### Windows `.exe` installer
+
+Build on Windows with WinFsp and NSIS installed (or cross-compile `dezed.exe` and package with `packaging/windows/build-installer.sh` where `makensis` is available):
+
+```powershell
+.\packaging\windows\build-installer.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp"
+```
+
+The installer checks for the WinFsp runtime (the CLI works without WinFsp), appends the install directory to the user `PATH` without disturbing unrelated entries, presents an opt-in dialog for starting `dezed --run-daemon` at sign-in, and preserves `%USERPROFILE%\.config\dezed\config.json` and shared WinFsp drivers on uninstall.
+
+### Install from source
+
+#### Ubuntu
+
+```sh
+cmake -S . -B build/linux-daemon -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/usr/local -DDEZED_FUSE=ON -DDEZED_DAEMON=ON
+cmake --build build/linux-daemon --parallel
+sudo cmake --install build/linux-daemon
+systemctl --user daemon-reload
+systemctl --user enable --now dezed-daemon.service
+```
+
+To uninstall a source install:
+
+```sh
+systemctl --user disable --now dezed-daemon.service
+sudo rm -f /usr/local/bin/dezed /usr/local/lib/systemd/user/dezed-daemon.service
+sudo rm -rf /usr/local/share/doc/dezed
+systemctl --user daemon-reload
+```
+
+#### Windows (PowerShell)
+
+```powershell
+.\packaging\windows\install-from-source.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp" -EnableStartup
+```
+
+To uninstall:
+
+```powershell
+.\packaging\windows\install-from-source.ps1 -Uninstall
+```
+
 ## Clean-room implementation
 
 `dezed` follows a strict clean-room implementation policy. All container parsing and cryptographic behavior is developed strictly from public technical standards, independent open-source specifications and implementations, and black-box verification against test fixtures — without decompiling, disassembling, or copying proprietary PRIM’X software.

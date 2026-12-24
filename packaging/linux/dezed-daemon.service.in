@@ -1,0 +1,13 @@
+[Unit]
+Description=dezed ZoneCentral USB Auto-Mount Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@DEZED_EXEC_PATH@ --run-daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

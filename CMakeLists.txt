@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(dezed LANGUAGES C CXX)
+project(dezed VERSION 1.1.0 LANGUAGES C CXX)
 
 option(DEZED_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(DEZED_FUSE "Enable the Linux read-only ZoneCentral mount" OFF)
@@ -150,6 +150,18 @@ if(DEZED_SANITIZERS)
 endif()
 
 install(TARGETS dezed RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+        DESTINATION ${CMAKE_INSTALL_DOCDIR})
+if(UNIX AND NOT APPLE AND DEZED_DAEMON)
+    set(DEZED_EXEC_PATH "${CMAKE_INSTALL_FULL_BINDIR}/dezed")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/dezed-daemon.service.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/dezed-daemon.service"
+        @ONLY
+    )
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/dezed-daemon.service"
+            DESTINATION "lib/systemd/user")
+endif()
 
 include(CTest)
 if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))

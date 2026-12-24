@@ -1,4 +1,5 @@
 /build/
+/dist/
 /dec/
 /fixtures/
 /libs/go-fde-zed/
