@@ -61,10 +61,10 @@ std::wstring explorerDriveClsid(char letter) {
 
 DWORD explorerDriveSortOrder(char letter) {
     switch (letter) {
-    case 'X': return 0x55;
-    case 'Y': return 0x56;
-    case 'Z': return 0x57;
-    default: return 0x55;
+    case 'X': return 0x51;
+    case 'Y': return 0x52;
+    case 'Z': return 0x53;
+    default: return 0x51;
     }
 }
 

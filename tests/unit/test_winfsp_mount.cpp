@@ -69,9 +69,9 @@ int main() {
     CHECK(explorerDriveClsid('Y') == L"{7D4E8C10-5A3B-4E21-9F60-000000000059}");
     CHECK(explorerDriveClsid('Z') == L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}");
     CHECK(explorerDriveClsid('C').empty());
-    CHECK(explorerDriveSortOrder('X') == 0x55);
-    CHECK(explorerDriveSortOrder('Y') == 0x56);
-    CHECK(explorerDriveSortOrder('Z') == 0x57);
+    CHECK(explorerDriveSortOrder('X') == 0x51);
+    CHECK(explorerDriveSortOrder('Y') == 0x52);
+    CHECK(explorerDriveSortOrder('Z') == 0x53);
     CHECK(explorerDriveSortOrder('X') < explorerDriveSortOrder('Y'));
     CHECK(explorerDriveSortOrder('Y') < explorerDriveSortOrder('Z'));
     CHECK(formatWinFspVolumeLabel("", true) == "dezed");
