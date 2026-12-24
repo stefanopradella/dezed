@@ -71,15 +71,15 @@ def check_protocol(endpoint):
     assert packet(endpoint, 2, put) == (0x81, b"")
     deadline = time.monotonic() + 1.4
     observed = False
-    while time.monotonic() < deadline:
+    while True:
+        requested = time.monotonic()
         response, _ = packet(endpoint, 3, get)
         if response == 0x83:
             break
         assert response == 0x82
+        assert requested < deadline, "repeated GET extended the absolute expiry"
         observed = True
         time.sleep(0.1)
-    else:
-        raise AssertionError("repeated GET extended the absolute expiry")
     assert observed, "scoped entry was unavailable before its deadline"
 
     key_scope = bytes(range(32))
@@ -146,9 +146,17 @@ def check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop):
     for file in files:
         assert (out2 / file.name).read_bytes() == file.read_bytes(), "renamed ZAF zone export differs"
 
+    shutil.copyfile(renamed_zaf, zone / "Test.ZAF")
     out3 = root / "zaf-out-3"
-    bypassed = cli("--source", zone, "--zaf", identities[0], "--no-session", "--output", out3)
-    assert bypassed.returncode != 0 and not out3.exists(), "--no-session reused cached ZAF password"
+    discovered = cli("--source", zone, "--output", out3)
+    assert discovered.returncode == 0 and not discovered.stderr, "discovery did not reuse the ZAF-scoped cache"
+    for file in files:
+        assert (out3 / file.name).read_bytes() == file.read_bytes(), "discovered ZAF session export differs"
+
+    out4 = root / "zaf-out-4"
+    for zaf_option in ((), ("--zaf", identities[0])):
+        bypassed = cli("--source", zone, "--no-session", "--output", out4, *zaf_option)
+        assert bypassed.returncode != 0 and not out4.exists(), "--no-session reused cached ZAF password"
     stop()
     print("Verified ZAF-scoped session unlock, zone export reuse, and rename invariance")
 

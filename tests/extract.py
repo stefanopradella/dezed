@@ -216,8 +216,50 @@ def check_source_option(binary, archive, directory, password, expected, fixtures
         assert all(field + b": [redacted]" in result.stdout for field in (b"Label", b"Drive", b"Path"))
         check_directory_error(b"could not read or unlock the ZAF key file")
         result = run_without_terminal([binary, "--source", zone, "--output", destination], directory)
-        assert result.returncode != 0 and b"use --zaf FILE" in result.stderr
+        assert result.returncode != 0 and b"Use --zaf FILE" in result.stderr
         assert not destination.exists(), "zone source created an output directory without authentication"
+
+
+def check_zone_zaf_discovery(binary, directory, source, key, files, password):
+    destination = directory / "discovered zone output"
+    command = [binary, "--source", source, "--output", destination, "--no-session"]
+    invalid = source / "00-invalid.zaf"
+    invalid.write_bytes(b"not a ZAF")
+    nested = source / "nested keys"
+    nested.mkdir()
+    shutil.copyfile(key, nested / "Test.zaf")
+    link = source / "linked.zaf"
+    link.symlink_to(key)
+
+    absent = run_without_terminal(command, directory)
+    assert absent.returncode != 0 and b"no ZAF file in the source directory matches" in absent.stderr
+    assert not destination.exists(), "discovery used a nested or symlinked access file"
+    link.unlink()
+    shutil.rmtree(nested)
+
+    shutil.copyfile(key, source / "Test.ZAF")
+    bracketed = b"[" + password + b"]"
+    explicit = run_without_terminal([*command, "--zaf", invalid, "-p", bracketed], directory)
+    assert explicit.returncode != 0 and b"could not read or unlock the ZAF key file" in explicit.stderr
+    assert not destination.exists(), "explicit ZAF fell back to a discovered access file"
+
+    wrong = run_without_terminal([*command, "-p", b"[incorrect test password]"], directory)
+    assert wrong.returncode != 0 and b"incorrect password" in wrong.stderr
+    assert not destination.exists(), "discovery exported data with an incorrect password"
+
+    code, output = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
+    assert code == 0 and output.count(b"ZAF password: ") == 1, "discovery did not unlock with one prompt"
+
+    automated = directory / "discovered command-line output"
+    result = run_without_terminal([binary, source, "--output", automated, "--no-session", "-p", bracketed], directory)
+    assert result.returncode == 0 and not result.stderr, "discovery did not accept the supplied password"
+    for file in files:
+        expected = file.read_bytes()
+        assert (destination / file.name).read_bytes() == expected, "prompted zone export differs"
+        assert (automated / file.name).read_bytes() == expected, "command-line zone export differs"
+
+    conflict = run_without_terminal([*command, "-p", bracketed], directory)
+    assert conflict.returncode != 0 and b"a conflicting output path already exists" in conflict.stderr
 
 
 def check_disposable_zone(binary, fixtures, directory, password):
@@ -255,6 +297,8 @@ def check_disposable_zone(binary, fixtures, directory, password):
     assert code == 0, "disposable zone export through symlinked root failed"
     for name in expected:
         assert (linked_output / name).read_bytes() == (reference / name).read_bytes(), "symlinked zone plaintext differs"
+
+    check_zone_zaf_discovery(binary, directory, source, identities[0], files, password)
 
     test2_dir = fixture / "test2"
     test2_zed = fixture / "test2.zed"

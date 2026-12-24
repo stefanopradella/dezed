@@ -1,12 +1,12 @@
 # dezed
 
-`dezed` extracts files from a PRIM’X `.zed` archive using a recipient password or a password-protected ZAF access file. It also inspects ZoneCentral folder metadata and provides a trial zone exporter using a ZAF identity. The C++20 CLI calls the reusable `zc_core` library through a C API.
+`dezed` extracts files from a PRIM’X `.zed` archive using a recipient password or a password-protected ZAF access file. It also inspects ZoneCentral folder metadata and exports supported encrypted zones using a ZAF identity. The C++20 CLI calls the reusable `zc_core` library through a C API.
 
 ## Build from scratch
 
 The build requires CMake 3.20 or newer, a C and C++20 toolchain, and Go 1.27.1 or newer. CMake enables cgo and builds the reader into the executable. The first build downloads the Go modules pinned in `libs/zc_core/go.mod` and `go.sum`, unless they are already cached.
 
-The Go module uses a local replacement at `libs/go-fde-zed`. Place the fork checkout with the RSA and ZAF changes there before building a fresh copy of `dezed`.
+Go downloads the pinned reader fork with RSA and ZAF support as a regular module dependency. [Reader fork revision](https://github.com/stefanopradella/zed/commit/f64baf0471e80998d84915e7e34f9e01e2dc1930)
 
 ### Linux (Debian or Ubuntu)
 
@@ -69,7 +69,10 @@ dezed --source /path/to/zone --info --redact --zaf Test.zaf
 
 Zone export requires a valid control seal and exports empty files, short files (`1..15` bytes, bound to the uppercase basename), and multi-chunk files (`512`-byte `CBC-CS3` chunks with `513..527`-byte merged final chunks). [ZoneCentral format notes](docs/zonecentral-file-format.md)
 
+When you omit `--zaf`, `dezed` looks for ZAF files directly in the source directory in filename order. It tries each matching identity with its cached password when available. If none unlocks the zone, it prompts once and tries that password with each matching identity. With `-p`, it uses the supplied password and skips the cache lookup. Pass `--zaf` to select an access file explicitly.
+
 ```sh
+dezed --source /path/to/zone --output /path/to/export
 dezed --source /path/to/zone --zaf Test.zaf --no-session --output /path/to/export
 ```
 
@@ -155,7 +158,7 @@ int status = zc_extract((zc_extract_request){archive, password, password_length,
 
 Call `zc_zaf_prepare` to obtain the key-file scope and check an optional archive or zone match. Pass the ZAF path and its password in `zc_zaf_request` to `zc_extract_with_zaf`. The optional scope binds extraction to the same ZAF identity. For zones, `zc_info_with_zaf` checks the public recipient and reports control metadata. `zc_zaf_verify` checks a password for session setup and `zc_zaf_info` reads key-file metadata.
 
-v0 follows ZEDFREE’s password-extraction behavior. ZoneCentral-specific seals are outside the v0 scope. The core links a local fork of `go-fde/zed` (BSD-3-Clause) for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
+The core uses a BSD-3-Clause fork of `go-fde/zed` for archive reading and decryption. [Reader documentation](https://pkg.go.dev/github.com/go-fde/zed)
 
 ## Verify
 

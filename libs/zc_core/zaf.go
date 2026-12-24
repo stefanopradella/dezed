@@ -23,7 +23,7 @@ func loadZAF(path *C.char) (*zed.ZAF, C.int) {
 	if path == nil || *path == 0 {
 		return nil, C.ZC_INVALID_ARGUMENT
 	}
-	f, err := os.Open(C.GoString(path))
+	f, err := os.OpenFile(C.GoString(path), zoneReadFlags, 0)
 	if err != nil {
 		return nil, C.ZC_INVALID_KEYFILE
 	}

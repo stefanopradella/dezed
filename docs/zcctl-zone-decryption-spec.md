@@ -137,6 +137,6 @@ Local interoperability tests confirmed RSAES-PKCS1-v1_5 for wrapping ID `1` and 
 
 ## 5. Implementation Scope
 
-ZoneCentral support lives in `libs/zc_core/zone.go` and `libs/zc_core/zone_extract.go` (keeping `libs/go-fde-zed` scoped to `.zed` and `.zaf`), dispatched through the existing C ABI in `libs/zc_core/include/zc_core.h` and `apps/zc_cli/main.cpp`.
+ZoneCentral support lives in `libs/zc_core/zone.go` and `libs/zc_core/zone_extract.go`. The CLI calls it through the C API in `libs/zc_core/include/zc_core.h`. The pinned `go-fde/zed` fork handles `.zed` archives and `.zaf` access files.
 
 See [ZoneCentral zone file format](zonecentral-file-format.md) for the currently supported profile (wrapper `0100`, structure version `1`, ZAF RSAES-PKCS1-v1_5 wrap `1`, `AES-256-CBC-CTS-3` mode `107`, mandatory HMAC-SHA-256 control seal, `1..15`-byte short files, and `>= 16`-byte files including `513..527`-byte merged final chunks). Additional modes (`103`–`106`), AES-128/192, RSA-OAEP (`PKCS#1 v2.2`), direct password slots (`0x80610600`), X.509 slots (`0x80620600`), and nested zones remain deferred until verified against reference fixtures.

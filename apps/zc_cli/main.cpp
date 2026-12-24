@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -399,6 +401,7 @@ int usage(bool help) {
            << "      --unlock             Cache a password from a hidden prompt or -p\n"
            << "      --lock               Clear and stop the session agent\n"
            << "      --session-status     Show whether the agent is active and its remaining TTL\n\n"
+           << "Zone export without --zaf searches the source directory for ZAF files.\n"
            << "Interactive passwords are cached after success. Use --no-session for a one-off prompt.\n"
            << "Passwords typed at the prompt stay out of command-line arguments.\n";
     return help ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -443,6 +446,113 @@ std::string utf8Path(const wchar_t* path) {
     return utf8;
 }
 #endif
+
+struct ZoneZaf {
+    std::string path;
+    std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> scope{};
+};
+
+bool retryZoneZaf(int status) {
+    return status == ZC_NO_MATCHING_ACCESS || status == ZC_INVALID_KEYFILE ||
+           status == ZC_WRONG_PASSWORD || status == ZC_ZONE_AUTHENTICATION_ERROR;
+}
+
+int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* source, const char* destination,
+                      ArgumentCharacter* passwordArgument, const SessionOptions& options) {
+    std::vector<ZoneZaf> keys;
+    int preparationError = ZC_OK;
+    std::error_code error;
+    for (std::filesystem::directory_iterator entry{sourcePath, error}, end; !error && entry != end;
+         entry.increment(error)) {
+        const auto& path = entry->path();
+        const auto extension = path.extension().native();
+        if (extension.size() != 4 || extension[0] != '.' ||
+            (extension[1] != 'z' && extension[1] != 'Z') ||
+            (extension[2] != 'a' && extension[2] != 'A') ||
+            (extension[3] != 'f' && extension[3] != 'F')) {
+            continue;
+        }
+        std::error_code statusError;
+        if (!std::filesystem::is_regular_file(entry->symlink_status(statusError))) {
+            continue;
+        }
+#ifdef _WIN32
+        auto keyPath = utf8Path(path.c_str());
+        if (keyPath.empty()) {
+            continue;
+        }
+#else
+        auto keyPath = path.native();
+#endif
+        ZoneZaf key{std::move(keyPath)};
+        const zc_zaf_request request{source, key.path.c_str(), nullptr, 0, nullptr, destination};
+        const int status = zc_zaf_prepare(request, key.scope.data());
+        if (status == ZC_OK) {
+            keys.push_back(std::move(key));
+        } else if (preparationError == ZC_OK && status != ZC_INVALID_KEYFILE && status != ZC_NO_MATCHING_ACCESS) {
+            preparationError = status;
+        }
+    }
+    if (error) {
+        std::cerr << "dezed: could not list ZAF files in the source directory\n";
+        return EXIT_FAILURE;
+    }
+
+    if (keys.empty()) {
+        if (preparationError != ZC_OK) {
+            return archiveResult(preparationError, nullptr, true);
+        }
+        std::cerr << "dezed: no ZAF file in the source directory matches the zone. Use --zaf FILE to specify one.\n";
+        return EXIT_FAILURE;
+    }
+
+    std::ranges::sort(keys, {}, &ZoneZaf::path);
+    PasswordBuffer<char> password;
+    const auto tryKeys = [&](bool cached) -> int {
+        int failure = ZC_NO_MATCHING_ACCESS;
+        for (const auto& key : keys) {
+            if (cached) {
+                password.clear();
+                const auto result = session::get(password, key.scope);
+                if (result == session::Result::error) {
+                    std::cerr << "dezed: could not read the session cache\n";
+                    break;
+                }
+                if (result != session::Result::ok) {
+                    continue;
+                }
+            }
+            const zc_zaf_request request{source, key.path.c_str(), password.data.data(), password.size,
+                                         key.scope.data(), destination};
+            const int status = zc_extract_with_zaf(request);
+            if (status == ZC_OK && !cached && !options.disabled &&
+                (passwordArgument == nullptr || options.cacheArgument) &&
+                session::put(password, options.idleSeconds, key.scope) != session::Result::ok) {
+                std::cerr << "dezed: could not cache the password for this session\n";
+            }
+            if (!retryZoneZaf(status)) {
+                return status;
+            }
+            if (status == ZC_ZONE_AUTHENTICATION_ERROR ||
+                (status == ZC_WRONG_PASSWORD && failure != ZC_ZONE_AUTHENTICATION_ERROR) ||
+                (status == ZC_INVALID_KEYFILE && failure == ZC_NO_MATCHING_ACCESS)) {
+                failure = status;
+            }
+        }
+        return failure;
+    };
+    if (!options.disabled && passwordArgument == nullptr) {
+        const int status = tryKeys(true);
+        if (!retryZoneZaf(status) || (status != ZC_NO_MATCHING_ACCESS && !terminalInput())) {
+            return archiveResult(status, nullptr, true);
+        }
+    }
+    password.clear();
+    if (!getInputPassword(passwordArgument, password, true)) {
+        return EXIT_FAILURE;
+    }
+    return archiveResult(tryKeys(false), nullptr, true);
+}
 
 int run(int argc, ArgumentCharacter** argv) {
     const auto matches = [](Argument arg, std::string_view option) {
@@ -619,8 +729,7 @@ int run(int argc, ArgumentCharacter** argv) {
         return inspectZone(source, zaf, redact);
     }
     if (zone && zaf == nullptr) {
-        std::cerr << "dezed: use --zaf FILE to export a ZoneCentral zone\n";
-        return EXIT_FAILURE;
+        return runDiscoveredZone(sourcePath, source, destination, passwordArgument, options);
     }
     return runSource(source, destination, zaf, passwordArgument, showInfo, redact, options, zone);
 }
