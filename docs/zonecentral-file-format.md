@@ -46,4 +46,4 @@ The control uses a four-byte big-endian tag, a four-byte big-endian value length
 
 Authenticated zone export matches the plaintext from corresponding `.zed` archives byte for byte. The 11 samples include `1`-, `8`-, and `15`-byte files with distinct basenames or subdirectories, `16`- and `17`-byte files, a `526`-byte merged-tail file (`512 + 14`), and a `3,648`-byte multi-chunk file. The CLI tests verify these exports on isolated copies and check ZAF-scoped session reuse.
 
-The `.zaf` password can also be tested locally with `dezed --info --redact --no-session --zaf Test.zaf Test.zed` when the archive has a matching recipient. Zone inspection uses only the public identity. Zone extraction combines RSA unwrap and seal verification failures in a single authentication error.
+The `.zaf` password can also be tested locally by extracting an archive with a matching recipient using `dezed --no-cache --zaf Test.zaf --output test-output Test.zed`. Archive and zone inspection use only the public identity. Zone extraction combines RSA unwrap and seal verification failures in a single authentication error.

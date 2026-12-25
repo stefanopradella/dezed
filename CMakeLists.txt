@@ -93,6 +93,7 @@ endif()
 
 add_executable(dezed apps/zc_cli/main.cpp)
 target_compile_features(dezed PRIVATE cxx_std_20)
+target_compile_definitions(dezed PRIVATE DEZED_VERSION="${PROJECT_VERSION}")
 target_link_libraries(dezed PRIVATE dezed_common Threads::Threads)
 if(DEZED_FUSE)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -118,6 +119,7 @@ if(DEZED_DAEMON)
             apps/zc_daemon/linux/gio_monitor.cpp
             apps/zc_daemon/linux/desktop_prompt.cpp
             apps/zc_daemon/linux/daemon_linux.cpp
+            apps/zc_daemon/linux/daemon_control.cpp
         )
         target_link_libraries(dezed PRIVATE PkgConfig::GIO)
     elseif(WIN32)
@@ -217,6 +219,8 @@ if(BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
     add_test(NAME unit_drive_letter COMMAND unit_drive_letter)
 
     add_test(NAME cli_help COMMAND dezed --help)
+    add_test(NAME cli_version COMMAND dezed --version)
+    set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "dezed ${PROJECT_VERSION}")
     if(UNIX)
         find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)

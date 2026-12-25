@@ -1,11 +1,15 @@
 import os
 import shutil
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+from session import packet
 
 
 def wait_for(predicate, timeout=6.0, description="condition"):
@@ -83,6 +87,19 @@ def main():
         env["DEZED_TEST_EVENT_FIFO"] = str(fifo)
         env["DEZED_PROMPT_HELPER"] = str(prompt_script)
 
+        def cli(option):
+            return subprocess.run([str(binary), option], env=env, capture_output=True, timeout=8)
+
+        assert cli("--lock").returncode == 0, "lock failed without a running daemon or agent"
+        assert cli("--remount").returncode != 0, "remount reported success without a running daemon"
+
+        control_socket = runtime / "dezed" / "daemon.sock"
+        cache_socket = runtime / "dezed" / "agent.sock"
+        control_socket.parent.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as stale:
+            stale.bind(str(control_socket))
+            control_socket.chmod(0o600)
+        assert cli("--lock").returncode == 0, "a stale daemon socket blocked cache locking"
         daemon = subprocess.Popen([str(binary), "--run-daemon"], env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         event_fd = None
@@ -118,13 +135,21 @@ def main():
             for name, data in expected.items():
                 assert (target2 / name).read_bytes() == data, f"mismatch for {name} on mount 2"
             assert prompt_log.read_text().count("called") == prompts_before, "cache hit prompted again"
+            assert stat.S_IMODE(control_socket.stat().st_mode) == 0o600, "daemon socket permissions are too broad"
+            assert cli("--run-daemon").returncode != 0, "a second daemon took over the active daemon socket"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as malformed:
+                malformed.settimeout(3)
+                malformed.connect(str(control_socket))
+                malformed.sendall(b"LL")
+                assert malformed.recv(1) == b"", "daemon accepted an oversized lock command"
+            assert target1.is_mount() and target2.is_mount(), "a malformed command unmounted a drive"
 
             # 4. Surprise removal during active slow prompt aborts prompt without mounting vol-c or affecting vol-b.
             (root / "slow_prompt").touch()
             zone3 = root / "zone3"
             make_zone_copy(fixtures, zone3)
             # Clear session cache first so vol-c triggers the slow prompt instead of hitting cache.
-            subprocess.run([str(binary), "--lock"], env=env, capture_output=True, timeout=5)
+            assert packet(cache_socket, 5) == (0x81, b"")
             prompts_before_slow = prompt_log.read_text().count("called")
             send_event("arrived", "vol-c", 1, zone3, "SlowLabel")
             wait_for(lambda: prompt_log.read_text().count("called") > prompts_before_slow,
@@ -144,7 +169,7 @@ def main():
             # 5. CLI still works alongside running daemon.
             out_dir = root / "cli-out"
             cli_res = subprocess.run([str(binary), "--source", str(zone1), "--zaf",
-                                      str(next(zone1.glob("*.zaf"))), "-p", password.decode(),
+                                      str(next(zone1.glob("*.zaf"))), "--password", password.decode(), "--no-cache",
                                       "--output", str(out_dir)],
                                      env=env, capture_output=True, timeout=10)
             assert cli_res.returncode == 0, cli_res.stderr
@@ -155,7 +180,7 @@ def main():
             rw_expected = make_zone_copy(fixtures, rw_zone)
             zaf_name = next(rw_zone.glob("*.zaf")).name
             send_event("arrived", "vol-rw", 1, rw_zone, "WritableUSB", usb=1, rw=1)
-            rw_target = mounts_dir / "WritableUSB"
+            rw_target = mounts_dir / "dezed WritableUSB"
             wait_for(lambda: rw_target.is_mount(), description="writable daemon mount")
 
             # Verify existing files readable.
@@ -211,6 +236,26 @@ def main():
             else:
                 raise AssertionError("read-only mount accepted write")
 
+            # Lock both daemon mounts and reopen the same attached volumes using fresh prompts.
+            locked = cli("--lock")
+            assert locked.returncode == 0, locked.stderr
+            assert not target2.exists() and not rw_target.exists(), "lock returned before daemon unmounts finished"
+            assert not cache_socket.exists(), "lock left the password cache active"
+            assert cli("--lock").returncode == 0, "locking again failed"
+            prompts_before = prompt_log.read_text().count("called")
+            send_event("arrived", "vol-b", 1, zone2, "SameLabel")
+            send_event("arrived", "vol-rw", 1, rw_zone, "WritableUSB", usb=1, rw=1)
+            time.sleep(0.3)
+            assert not list(mounts_dir.iterdir()), "repeated arrivals reopened a locked drive"
+            assert prompt_log.read_text().count("called") == prompts_before, "a locked drive prompted before remount"
+
+            remounted = cli("--remount")
+            assert remounted.returncode == 0, remounted.stderr
+            target2 = mounts_dir / "dezed SameLabel (Read-Only)"
+            wait_for(lambda: target2.is_mount() and rw_target.is_mount(), description="both daemon drives remounted")
+            assert prompt_log.read_text().count("called") == prompts_before + 2, "remount skipped a fresh prompt"
+            assert (rw_target / "note.txt").read_bytes() == b"new atomic note!", "lock lost a completed write"
+
             # Unmount writable zone cleanly.
             send_event("removed", "vol-rw", 1, rw_zone, "WritableUSB", usb=1, rw=1)
             wait_for(lambda: not rw_target.is_mount(), description="vol-rw unmount")
@@ -223,7 +268,7 @@ def main():
             # Verify independent CLI extraction decrypts every modified file byte-for-byte!
             verify_out = root / "rw-verify"
             cli_verify = subprocess.run([str(binary), "--source", str(rw_zone), "--zaf",
-                                         str(rw_zone / zaf_name), "-p", password.decode(),
+                                         str(rw_zone / zaf_name), "--password", password.decode(), "--no-cache",
                                          "--output", str(verify_out)],
                                         env=env, capture_output=True, timeout=10)
             assert cli_verify.returncode == 0, cli_verify.stderr
@@ -238,6 +283,7 @@ def main():
             assert daemon.wait(timeout=8) == 0, daemon.stderr.read()
             wait_for(lambda: not target2.is_mount(), description="vol-b unmount on shutdown")
             wait_for(lambda: not target2.exists(), description="vol-b dir cleanup on shutdown")
+            assert not control_socket.exists(), "daemon shutdown left its control socket behind"
 
             # Clean session agent spawned by daemon.
             subprocess.run([str(binary), "--lock"], env=env, capture_output=True, timeout=5)

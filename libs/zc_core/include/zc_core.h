@@ -80,9 +80,9 @@ typedef struct {
     int redact;
 } zc_info_request;
 
-/* Read archive properties with the recipient's password, or inspect the public
- * metadata of a zone directory without a password. Path and password use the
- * same conventions as zc_extract. A nonzero redact hides identifying details.
+/* Inspect public archive or zone metadata with password NULL and length zero.
+ * A supplied archive password requests authenticated archive inspection.
+ * Path and password follow zc_extract. A nonzero redact hides identifying details.
  * On success, report points to UTF-8 text to release with free(). On error,
  * report is set to NULL when supplied.
  */
@@ -111,7 +111,9 @@ int zc_zaf_prepare(zc_zaf_request request, unsigned char *scope);
 int zc_extract_with_zaf(zc_zaf_request request);
 /* A nonzero overwrite permits replacing existing regular output files. */
 int zc_extract_with_zaf_options(zc_zaf_request request, int overwrite);
-/* For a zone directory, match the public identity and report public metadata. */
+/* Match the public identity and report archive or zone metadata without a
+ * password. A supplied ZAF password requests authenticated archive inspection.
+ */
 int zc_info_with_zaf(zc_zaf_request request, int redact, char **report);
 int zc_zaf_verify(zc_zaf_request request);
 int zc_zaf_info(zc_zaf_request request, int redact, char **report);

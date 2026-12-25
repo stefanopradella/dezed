@@ -1,11 +1,10 @@
 #include "session_agent.hpp"
 #include "session_ipc.hpp"
+#include "unix_socket.hpp"
 
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
-#include <cstring>
-#include <string>
 #include <thread>
 
 #include <fcntl.h>
@@ -32,32 +31,16 @@ extern char** environ;
 namespace session {
 namespace {
 
+using dezed::unix_ipc::Fd;
+using dezed::unix_ipc::RuntimeDirectory;
+using dezed::unix_ipc::sameUser;
+
 constexpr char SOCKET_NAME[] = "agent.sock";
 constexpr int STARTUP_FD = 3;
 constexpr auto STARTUP_TIMEOUT = std::chrono::seconds(3);
 volatile std::sig_atomic_t stopRequested = 0;
 volatile std::sig_atomic_t signalWriter = -1;
 int signalReader = -1;
-
-class Fd {
-public:
-    explicit Fd(int fd = -1) : fd_(fd) {}
-    Fd(const Fd&) = delete;
-    Fd& operator=(const Fd&) = delete;
-    ~Fd() { reset(); }
-
-    int get() const { return fd_; }
-    bool valid() const { return fd_ >= 0; }
-    void reset(int fd = -1) {
-        if (valid()) {
-            ::close(fd_);
-        }
-        fd_ = fd;
-    }
-
-private:
-    int fd_;
-};
 
 bool prepareFd(int fd, bool nonblocking) {
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
@@ -93,19 +76,6 @@ bool waitFor(int fd, short events, Clock::time_point deadline) {
     return false;
 }
 
-bool sameUser(int fd) {
-#ifdef __linux__
-    ucred peer{};
-    socklen_t size = sizeof(peer);
-    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 &&
-           size == sizeof(peer) && peer.uid == geteuid();
-#else
-    uid_t user;
-    gid_t group;
-    return getpeereid(fd, &user, &group) == 0 && user == geteuid();
-#endif
-}
-
 bool prepareSocket(int fd) {
     if (!prepareFd(fd, true)) {
         return false;
@@ -117,62 +87,6 @@ bool prepareSocket(int fd) {
     return true;
 #endif
 }
-
-bool privateDirectory(int fd) {
-    struct stat info{};
-    return fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == geteuid() &&
-           (info.st_mode & 0077) == 0;
-}
-
-struct RuntimeDirectory {
-    Fd directory;
-    sockaddr_un address{};
-
-    Result open(bool create) {
-        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-        const bool useXdg = runtime != nullptr && *runtime != '\0';
-        if (useXdg) {
-            if (*runtime != '/') {
-                return Result::error;
-            }
-            const Fd base(::open(runtime, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-            if (!base.valid()) {
-                return errno == ENOENT && !create ? Result::missing : Result::error;
-            }
-            if (!privateDirectory(base.get())) {
-                return Result::error;
-            }
-        }
-        const std::string path = useXdg ? std::string(runtime) + "/dezed" :
-                                        "/tmp/dezed-uid-" + std::to_string(geteuid());
-        const std::string socketPath = path + "/" + SOCKET_NAME;
-        if (socketPath.size() >= sizeof(address.sun_path)) {
-            return Result::error;
-        }
-        if (create && mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) {
-            return Result::error;
-        }
-        directory.reset(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (!directory.valid()) {
-            return errno == ENOENT && !create ? Result::missing : Result::error;
-        }
-        if (!privateDirectory(directory.get())) {
-            return Result::error;
-        }
-        address.sun_family = AF_UNIX;
-        std::memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
-        return Result::ok;
-    }
-
-    Result socketStatus() const {
-        struct stat info{};
-        if (fstatat(directory.get(), SOCKET_NAME, &info, AT_SYMLINK_NOFOLLOW) != 0) {
-            return errno == ENOENT ? Result::missing : Result::error;
-        }
-        return S_ISSOCK(info.st_mode) && info.st_uid == geteuid() && (info.st_mode & 0777) == 0600 ?
-            Result::ok : Result::error;
-    }
-};
 
 Result connectAgent(const RuntimeDirectory& runtime, Fd& fd) {
     const auto entry = runtime.socketStatus();
@@ -200,11 +114,7 @@ Result connectAgent(const RuntimeDirectory& runtime, Fd& fd) {
 }
 
 bool acquireSpawnLock(const RuntimeDirectory& runtime, Fd& lock) {
-    lock.reset(openat(runtime.directory.get(), "agent.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
-                      0600));
-    struct stat info{};
-    if (!lock.valid() || fstat(lock.get(), &info) != 0 || !S_ISREG(info.st_mode) ||
-        info.st_uid != geteuid() || (info.st_mode & 0077) != 0) {
+    if (!runtime.openLockFile("agent.lock", lock)) {
         return false;
     }
     const auto deadline = Clock::now() + STARTUP_TIMEOUT;
@@ -403,7 +313,7 @@ bool writeBytes(Connection connection, std::span<const std::uint8_t> bytes, Cloc
 }
 
 Result exchange(Frame& frame, bool startAgent) {
-    RuntimeDirectory runtime;
+    RuntimeDirectory runtime{SOCKET_NAME};
     auto result = runtime.open(startAgent);
     if (result != Result::ok) {
         return result;
@@ -439,7 +349,7 @@ int runAgent() {
         return EXIT_FAILURE;
     }
     Agent agent;
-    RuntimeDirectory runtime;
+    RuntimeDirectory runtime{SOCKET_NAME};
     Fd signals;
     Fd signalSink;
     if (!setupSignals(signals, signalSink) || runtime.open(false) != Result::ok || !harden(agent)) {

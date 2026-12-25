@@ -70,6 +70,8 @@ private:
     WorkerLauncher& launcher_;
     SupervisorOptions options_;
 
+    // Keep a lock request ordered with volume events that launch or stop workers.
+    std::mutex volumeOperations_;
     mutable std::mutex mutex_;
     bool running_ = false;
     std::map<std::string, Attachment> attachments_;

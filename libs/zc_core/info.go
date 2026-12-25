@@ -18,12 +18,24 @@ func zc_info(request C.zc_info_request, report **C.char) C.int {
 		return C.ZC_INVALID_ARGUMENT
 	}
 	*report = nil
-	if name := C.GoString(request.archive_path); isZoneSource(name) {
+	name := C.GoString(request.archive_path)
+	if name == "" {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if isZoneSource(name) {
 		control, err := readZoneControl(name)
 		if err != nil {
 			return archiveError(err)
 		}
 		*report = C.CString(formatZoneInfo(control, request.redact != 0))
+		return C.ZC_OK
+	}
+	if request.password == nil && request.password_length == 0 {
+		info, err := zed.InspectFile(name)
+		if err != nil {
+			return archiveError(err)
+		}
+		*report = C.CString(formatArchiveInfo(info, request.redact != 0))
 		return C.ZC_OK
 	}
 	archive, status := openArchive(request.archive_path, request.password, request.password_length)

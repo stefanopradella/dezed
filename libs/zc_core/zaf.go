@@ -58,6 +58,10 @@ func matchZAF(source string, public *rsa.PublicKey) C.int {
 	if err != nil {
 		return archiveError(err)
 	}
+	return matchArchiveZAF(info, public)
+}
+
+func matchArchiveZAF(info zed.Info, public *rsa.PublicKey) C.int {
 	for _, user := range info.Users {
 		if user.PublicKey != nil && public.Equal(user.PublicKey) {
 			return C.ZC_OK
@@ -226,12 +230,31 @@ func zc_info_with_zaf(request C.zc_zaf_request, redact C.int, report **C.char) C
 		return C.ZC_INVALID_ARGUMENT
 	}
 	*report = nil
-	if name := C.GoString(request.archive_path); isZoneSource(name) {
+	name := C.GoString(request.archive_path)
+	if name == "" {
+		return C.ZC_INVALID_ARGUMENT
+	}
+	if isZoneSource(name) {
 		control, status := inspectZoneWithZAF(name, request.zaf_path)
 		if status != C.ZC_OK {
 			return status
 		}
 		*report = C.CString(formatZoneInfo(control, redact != 0))
+		return C.ZC_OK
+	}
+	if request.password == nil && request.password_length == 0 {
+		keyFile, status := loadZAF(request.zaf_path)
+		if status != C.ZC_OK {
+			return status
+		}
+		info, err := zed.InspectFile(name)
+		if err != nil {
+			return archiveError(err)
+		}
+		if status := matchArchiveZAF(info, keyFile.Info().PublicKey); status != C.ZC_OK {
+			return status
+		}
+		*report = C.CString(formatArchiveInfo(info, redact != 0))
 		return C.ZC_OK
 	}
 	archive, status := openZAFArchive(request)

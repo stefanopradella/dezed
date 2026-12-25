@@ -46,11 +46,8 @@ using Argument = std::basic_string_view<ArgumentCharacter>;
 
 struct SessionOptions {
     bool disabled = false;
-    bool cacheArgument = false;
     std::uint32_t idleSeconds = session::DEFAULT_IDLE_SECONDS;
 };
-
-enum class SessionCommand { none, unlock, lock, remount, status };
 
 bool copyPassword(Argument value, PasswordBuffer<char>& password) {
     if (value.size() > MAX_PASSWORD_BYTES) {
@@ -235,16 +232,16 @@ int archiveResult(int status, char* text = nullptr, bool zone = false) {
     return EXIT_FAILURE;
 }
 
-int inspectZone(const char* source, const char* zaf, bool redact) {
+int inspectSource(const char* source, const char* zaf, bool redact, bool zone) {
     const zc_zaf_request keyFile{source, zaf, nullptr, 0, nullptr, nullptr};
     char* report = nullptr;
     const int status = zaf == nullptr ? zc_info({source, nullptr, 0, redact}, &report)
                                       : zc_info_with_zaf(keyFile, redact, &report);
-    return archiveResult(status, report, true);
+    return archiveResult(status, report, zone);
 }
 
 int runSource(const char* archivePath, const char* outputDirectory, const char* zafPath,
-              ArgumentCharacter* passwordArgument, bool showInfo, bool redact, bool overwrite,
+              ArgumentCharacter* passwordArgument, bool overwrite,
               const SessionOptions& options, bool zone) {
     static_assert(ZC_ZAF_SCOPE_SIZE == session::ZAF_SCOPE_BYTES);
     std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
@@ -260,18 +257,13 @@ int runSource(const char* archivePath, const char* outputDirectory, const char* 
     }
 
     int status = ZC_INVALID_ARGUMENT;
-    char* text = nullptr;
     {
         PasswordBuffer<char> password;
         const auto usePassword = [&] {
             if (zafPath != nullptr) {
                 keyFile.password = password.data.data();
                 keyFile.password_length = password.size;
-                return showInfo ? zc_info_with_zaf(keyFile, redact, &text)
-                                : zc_extract_with_zaf_options(keyFile, overwrite);
-            }
-            if (showInfo) {
-                return zc_info({archivePath, password.data.data(), password.size, redact}, &text);
+                return zc_extract_with_zaf_options(keyFile, overwrite);
             }
             return zc_extract_with_options({archivePath, password.data.data(), password.size, outputDirectory},
                                            overwrite);
@@ -298,94 +290,32 @@ int runSource(const char* archivePath, const char* outputDirectory, const char* 
                 return EXIT_FAILURE;
             }
             status = usePassword();
-            if (status == ZC_OK && !options.disabled && (passwordArgument == nullptr || options.cacheArgument) &&
+            if (status == ZC_OK && !options.disabled &&
                 session::put(password, options.idleSeconds, scope) != session::Result::ok) {
                 std::cerr << "dezed: could not cache the password for this session\n";
             }
         }
     }
-    return archiveResult(status, text, zone);
+    return archiveResult(status, nullptr, zone);
 }
 
-int runSessionCommand(SessionCommand command, const char* zafPath, ArgumentCharacter* passwordArgument,
-                      const SessionOptions& options) {
-    if (command == SessionCommand::unlock) {
-        if (options.disabled) {
-            std::cerr << "dezed: session caching is disabled\n";
-            return EXIT_FAILURE;
-        }
-        std::array<std::uint8_t, ZC_ZAF_SCOPE_SIZE> identity{};
-        std::span<const std::uint8_t> scope;
-        zc_zaf_request keyFile{nullptr, zafPath, nullptr, 0, nullptr, nullptr};
-        if (zafPath != nullptr) {
-            const int status = zc_zaf_prepare(keyFile, identity.data());
-            if (status != ZC_OK) {
-                return archiveResult(status);
-            }
-            keyFile.scope = identity.data();
-            scope = identity;
-        }
-        PasswordBuffer<char> password;
-        if (!getInputPassword(passwordArgument, password, zafPath != nullptr)) {
-            return EXIT_FAILURE;
-        }
-        if (zafPath != nullptr) {
-            keyFile.password = password.data.data();
-            keyFile.password_length = password.size;
-            const int status = zc_zaf_verify(keyFile);
-            if (status != ZC_OK) {
-                return archiveResult(status);
-            }
-        }
-        if (session::put(password, options.idleSeconds, scope) != session::Result::ok) {
-            std::cerr << "dezed: could not start or update the session agent\n";
-            return EXIT_FAILURE;
-        }
-        return EXIT_SUCCESS;
-    }
-    if (command == SessionCommand::remount) {
-#if defined(_WIN32) && defined(DEZED_DAEMON)
-        if (!dezed::daemon::remountWindowsDaemonMounts()) {
-            std::cerr << "dezed: could not contact a running daemon to remount drives\n";
-            return EXIT_FAILURE;
-        }
-        return EXIT_SUCCESS;
+int lockSession() {
+    bool ok = true;
+#ifdef DEZED_DAEMON
+#ifdef _WIN32
+    if (!dezed::daemon::lockWindowsDaemonMounts()) {
 #else
-        std::cerr << "dezed: --remount requires a Windows build with daemon support\n";
-        return EXIT_FAILURE;
+    if (!dezed::daemon::lockLinuxDaemonMounts()) {
 #endif
+        std::cerr << "dezed: could not unmount daemon drives\n";
+        ok = false;
     }
-    if (command == SessionCommand::lock) {
-        bool ok = true;
-#if defined(_WIN32) && defined(DEZED_DAEMON)
-        if (!dezed::daemon::lockWindowsDaemonMounts()) {
-            std::cerr << "dezed: could not unmount daemon drives\n";
-            ok = false;
-        }
 #endif
-        if (session::lock() == session::Result::error) {
-            std::cerr << "dezed: could not lock the session agent\n";
-            ok = false;
-        }
-        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (session::lock() == session::Result::error) {
+        std::cerr << "dezed: could not lock the session agent\n";
+        ok = false;
     }
-
-    session::Status info;
-    const auto status = session::status(info);
-    if (status == session::Result::error) {
-        std::cerr << "dezed: could not query the session agent\n";
-        return EXIT_FAILURE;
-    }
-    if (status == session::Result::missing) {
-        std::cout << "Session: inactive\nEntries: 0\nRemaining TTL: 0s\n";
-    } else {
-        std::cout << "Session: active\nEntries: " << info.entries << "\nRemaining TTL: " << info.minimumSeconds << 's';
-        if (info.maximumSeconds != info.minimumSeconds) {
-            std::cout << " to " << info.maximumSeconds << 's';
-        }
-        std::cout << '\n';
-    }
-    return EXIT_SUCCESS;
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 std::uint32_t parseTtl(Argument value) {
@@ -400,37 +330,39 @@ int usage(bool help) {
     auto& output = help ? std::cout : std::cerr;
     output << "Usage: dezed [OPTIONS] --source PATH\n"
            << "       dezed [OPTIONS] ARCHIVE.zed\n"
-           << "       dezed --zaf-info FILE [-r]\n"
-           << "       dezed --unlock [--zaf FILE] [--ttl DURATION] [-p PASSWORD]\n"
+           << "       dezed --zaf-info FILE [--redact]\n"
+           << "       dezed --info --zaf FILE [--redact]\n"
            << "       dezed --lock\n"
+#ifdef DEZED_DAEMON
            << "       dezed --remount\n"
-           << "       dezed --session-status\n"
+#endif
 #ifdef DEZED_FUSE
            << "       dezed --source ZONE [--zaf FILE] --mount [DIR]\n"
 #endif
            << '\n'
-           << "  -i, --info               Show archive properties or inspect zone metadata\n"
-           << "  -k, --keyfile FILE       Use a ZAF identity for an archive or zone (alias --zaf)\n"
-           << "      --zaf-info FILE      Show ZAF properties without a password\n"
-           << "      --source PATH        Select an archive or ZoneCentral zone root\n"
-           << "  -p, --password PASSWORD  Supply a password for automation, optionally as '[PASSWORD]'\n"
-           << "  -o, --output DIR         Extract into DIR (default is the current directory)\n"
+           << "  --source PATH        Select an archive or ZoneCentral zone root\n"
+           << "  --output DIR         Extract into DIR (required for zones, defaults to . for archives)\n"
+           << "  --force              Overwrite existing regular files at extracted paths\n"
+           << "  --password PASSWORD  Supply a password for extraction, optionally as '[PASSWORD]'\n"
+           << "  --zaf FILE           Select a ZAF identity for an archive or zone\n"
+           << "  --info               Show public archive or zone metadata without a password\n"
+           << "  --zaf-info FILE      Show public ZAF metadata without a password\n"
+           << "  --redact             Hide identifying details in the info report\n"
 #ifdef DEZED_FUSE
-           << "      --mount [DIR]        Mount read-only under ~/ZoneCentral Mounts or at DIR\n"
+           << "  --mount [DIR]        Mount read-only under ~/ZoneCentral Mounts or at DIR\n"
 #endif
-           << "      --force              Overwrite existing files at extracted paths\n"
-           << "  -r, --redact             Hide identifying details in the info report\n"
-           << "  -h, --help               Show this help\n\n"
-           << "  -s, --session            Cache a command-line password after success\n"
-           << "      --no-session         Bypass the session cache for this command\n"
-           << "      --ttl DURATION       Idle timeout for new entries (10s to 24h, default 15m)\n"
-           << "      --unlock             Cache a password from a hidden prompt or -p\n"
-           << "      --lock               Clear the session cache; on Windows, unmount daemon drives\n"
-           << "      --remount            Retry locked Windows daemon drives\n"
-           << "      --session-status     Show whether the agent is active and its remaining TTL\n\n"
+           << "  --no-cache           Skip reading and writing the password cache for this extraction\n"
+           << "  --ttl DURATION       Idle timeout for new cache entries (10s to 24h, default 15m)\n"
+#ifdef DEZED_DAEMON
+           << "  --lock               Clear the password cache and unmount daemon drives\n"
+           << "  --remount            Retry locked daemon drives\n"
+#else
+           << "  --lock               Clear the password cache\n"
+#endif
+           << "  --version            Show version, copyright, and license\n"
+           << "  --help               Show this help\n\n"
            << "Zone export without --zaf searches the source directory for ZAF files.\n"
-           << "Interactive passwords are cached after success. Use --no-session for a one-off prompt.\n"
-           << "Passwords typed at the prompt stay out of command-line arguments.\n";
+           << "Passwords used for successful extractions are cached by default.\n";
     return help ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
@@ -494,7 +426,7 @@ int runDiscoveredZone(const std::filesystem::path& sourcePath, const char* sourc
     const bool allowCache = !options.disabled;
     const dezed::ZoneUnlockOptions unlockOptions{
         .allowCacheRead = allowCache && passwordArgument == nullptr,
-        .allowCacheWrite = allowCache && (passwordArgument == nullptr || options.cacheArgument),
+        .allowCacheWrite = allowCache,
         .promptOnStaleCache = terminalInput(),
         .ttlSeconds = options.idleSeconds,
     };
@@ -567,6 +499,28 @@ int run(int argc, ArgumentCharacter** argv) {
     if (argc == 2 && matches(argv[1], "--run-agent")) {
         return session::runAgent();
     }
+    if (argc == 2 && matches(argv[1], "--version")) {
+        std::cout << "dezed " DEZED_VERSION "\n"
+                  << "Copyright (C) 2026 Stefano Pradella\n"
+                  << "License GPL-3.0-or-later\n";
+        return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && matches(argv[1], "--lock")) {
+        return lockSession();
+    }
+#ifdef DEZED_DAEMON
+    if (argc == 2 && matches(argv[1], "--remount")) {
+#ifdef _WIN32
+        if (!dezed::daemon::remountWindowsDaemonMounts()) {
+#else
+        if (!dezed::daemon::remountLinuxDaemonMounts()) {
+#endif
+            std::cerr << "dezed: could not contact a running daemon to remount drives\n";
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
+    }
+#endif
 #ifdef DEZED_DAEMON
     if (argc == 2 && matches(argv[1], "--run-daemon")) {
 #ifdef _WIN32
@@ -596,9 +550,7 @@ int run(int argc, ArgumentCharacter** argv) {
     bool showInfo = false;
     bool redact = false;
     bool overwrite = false;
-    bool noSession = false;
-    bool cacheArgument = false;
-    SessionCommand command = SessionCommand::none;
+    bool noCache = false;
     for (int i = 1; i < argc; ++i) {
         const Argument arg = argv[i];
         if (parseOptions && arg.starts_with('-')) {
@@ -606,17 +558,17 @@ int run(int argc, ArgumentCharacter** argv) {
                 parseOptions = false;
                 continue;
             }
-            if (matches(arg, "--help") || matches(arg, "-h")) {
+            if (matches(arg, "--help")) {
                 return usage(true);
             }
-            if (matches(arg, "--info") || matches(arg, "-i")) {
+            if (matches(arg, "--info")) {
                 if (showInfo) {
                     return usage(false);
                 }
                 showInfo = true;
                 continue;
             }
-            if (matches(arg, "--redact") || matches(arg, "-r")) {
+            if (matches(arg, "--redact")) {
                 if (redact) {
                     return usage(false);
                 }
@@ -630,38 +582,22 @@ int run(int argc, ArgumentCharacter** argv) {
                 overwrite = true;
                 continue;
             }
-            if (matches(arg, "--no-session") || matches(arg, "--session") || matches(arg, "-s")) {
-                bool& switchValue = matches(arg, "--no-session") ? noSession : cacheArgument;
-                if (switchValue) {
+            if (matches(arg, "--no-cache")) {
+                if (noCache) {
                     return usage(false);
                 }
-                switchValue = true;
-                continue;
-            }
-            if (matches(arg, "--unlock") || matches(arg, "--lock") || matches(arg, "--remount") || matches(arg, "--session-status")) {
-                if (command != SessionCommand::none) {
-                    return usage(false);
-                }
-                if (matches(arg, "--unlock")) {
-                    command = SessionCommand::unlock;
-                } else if (matches(arg, "--lock")) {
-                    command = SessionCommand::lock;
-                } else if (matches(arg, "--remount")) {
-                    command = SessionCommand::remount;
-                } else {
-                    command = SessionCommand::status;
-                }
+                noCache = true;
                 continue;
             }
             const auto separator = arg.find('=');
             const Argument option = arg.substr(0, separator);
-            const bool isPassword = matches(option, "--password") || matches(option, "-p");
+            const bool isPassword = matches(option, "--password");
             ArgumentCharacter** target;
             if (isPassword) {
                 target = &passwordArgument;
             } else if (matches(option, "--source")) {
                 target = &sourcePath;
-            } else if (matches(option, "--output") || matches(option, "-o")) {
+            } else if (matches(option, "--output")) {
                 target = &outputDirectory;
             } else if (matches(option, "--mount")) {
                 if (mountRequested) {
@@ -672,7 +608,7 @@ int run(int argc, ArgumentCharacter** argv) {
                     continue;
                 }
                 target = &mountPoint;
-            } else if (matches(option, "--zaf") || matches(option, "--keyfile") || matches(option, "-k")) {
+            } else if (matches(option, "--zaf")) {
                 target = &zafPath;
             } else if (matches(option, "--zaf-info")) {
                 target = &zafInfoPath;
@@ -707,7 +643,7 @@ int run(int argc, ArgumentCharacter** argv) {
 #ifdef DEZED_FUSE
         if (sourcePath == nullptr || outputDirectory != nullptr ||
             passwordArgument != nullptr || zafInfoPath != nullptr || ttlArgument != nullptr ||
-            showInfo || redact || overwrite || cacheArgument || command != SessionCommand::none) {
+            showInfo || redact || overwrite || noCache) {
             return usage(false);
         }
         bool zone = false;
@@ -724,37 +660,19 @@ int run(int argc, ArgumentCharacter** argv) {
         return EXIT_FAILURE;
 #endif
     }
-    const char* disableVariable = std::getenv("DEZED_NO_SESSION");
-    const bool disabled = noSession || (disableVariable != nullptr && std::string_view(disableVariable) == "1");
-    if (disabled && cacheArgument) {
-        return usage(false);
-    }
-    const auto ttl = ttlArgument == nullptr ? session::DEFAULT_IDLE_SECONDS : parseTtl(ttlArgument);
-    if (ttl == 0) {
-        std::cerr << "dezed: --ttl must be between 10s and 24h\n";
-        return usage(false);
-    }
-    const SessionOptions options{disabled, cacheArgument, ttl};
     const bool showZAF = zafInfoPath != nullptr || (showInfo && zafPath != nullptr && sourcePath == nullptr);
+    if ((showInfo || showZAF) && (outputDirectory != nullptr || overwrite || passwordArgument != nullptr ||
+                                noCache || ttlArgument != nullptr)) {
+        return usage(false);
+    }
     if (showZAF) {
-        if (command != SessionCommand::none || sourcePath != nullptr || outputDirectory != nullptr || overwrite ||
-            passwordArgument != nullptr || cacheArgument || ttlArgument != nullptr ||
-            (zafInfoPath != nullptr && zafPath != nullptr)) {
+        if (sourcePath != nullptr || (zafInfoPath != nullptr && zafPath != nullptr)) {
             return usage(false);
         }
         if (zafInfoPath != nullptr) {
             zafPath = zafInfoPath;
         }
-    }
-    if (command != SessionCommand::none) {
-        if (sourcePath != nullptr || outputDirectory != nullptr || overwrite || showInfo || redact ||
-            cacheArgument || noSession ||
-            (command != SessionCommand::unlock && (ttlArgument != nullptr || passwordArgument != nullptr || zafPath != nullptr))) {
-            return usage(false);
-        }
-    } else if (!showZAF &&
-               (sourcePath == nullptr || (showInfo && (outputDirectory != nullptr || overwrite)) ||
-                (redact && !showInfo))) {
+    } else if (sourcePath == nullptr || (redact && !showInfo)) {
         return usage(false);
     }
 
@@ -781,27 +699,35 @@ int run(int argc, ArgumentCharacter** argv) {
         const int status = zc_zaf_info(request, redact, &report);
         return archiveResult(status, report);
     }
-    if (command != SessionCommand::none) {
-        return runSessionCommand(command, zaf, passwordArgument, options);
-    }
     bool zone = false;
     const int sourceStatus = checkSource(sourcePath, zone);
     if (sourceStatus != EXIT_SUCCESS) {
         return sourceStatus;
     }
-    if (zone && showInfo) {
-        if (passwordArgument != nullptr) {
-            return usage(false);
-        }
-        return inspectZone(source, zaf, redact);
+    if (showInfo) {
+        return inspectSource(source, zaf, redact, zone);
     }
+    if (zone && outputDirectory == nullptr) {
+        std::cerr << "dezed: exporting a ZoneCentral zone requires --output DIR\n";
+        return EXIT_FAILURE;
+    }
+    const auto ttl = ttlArgument == nullptr ? session::DEFAULT_IDLE_SECONDS : parseTtl(ttlArgument);
+    if (ttl == 0) {
+        std::cerr << "dezed: --ttl must be between 10s and 24h\n";
+        return EXIT_FAILURE;
+    }
+    const char* disableVariable = std::getenv("DEZED_NO_SESSION");
+    const SessionOptions options{
+        .disabled = noCache || (disableVariable != nullptr && std::string_view(disableVariable) == "1"),
+        .idleSeconds = ttl,
+    };
     if (zone && zaf == nullptr) {
         return runDiscoveredZone(sourcePath, source, passwordArgument, options, [&](zc_zaf_request request) {
             request.output_directory = destination;
             return zc_extract_with_zaf_options(request, overwrite);
         });
     }
-    return runSource(source, destination, zaf, passwordArgument, showInfo, redact, overwrite, options, zone);
+    return runSource(source, destination, zaf, passwordArgument, overwrite, options, zone);
 }
 
 } // namespace

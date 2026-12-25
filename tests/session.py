@@ -125,11 +125,14 @@ def check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop):
     for file in files:
         shutil.copyfile(fixture / file.name, zone / file.name)
 
-    bad = cli("--unlock", "--zaf", identities[0], "-p", wrong)
+    source = ("--source", zone)
+    zaf = ("--zaf", identities[0])
+    seed = root / "zaf-seed"
+    bad = cli(*source, *zaf, "--output", seed, "--password", wrong)
     assert bad.returncode != 0 and b"incorrect password" in bad.stderr, "wrong ZAF unlock password accepted"
     assert not endpoint.exists(), "failed ZAF unlock started a session agent"
 
-    assert cli("--unlock", "--zaf", identities[0], "-p", bracketed, "--ttl", "30s").returncode == 0
+    assert cli(*source, *zaf, "--output", seed, "--password", bracketed, "--ttl", "30s").returncode == 0
     assert identity(endpoint)[0] == 1
 
     out1 = root / "zaf-out-1"
@@ -155,8 +158,14 @@ def check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop):
 
     out4 = root / "zaf-out-4"
     for zaf_option in ((), ("--zaf", identities[0])):
-        bypassed = cli("--source", zone, "--no-session", "--output", out4, *zaf_option)
-        assert bypassed.returncode != 0 and not out4.exists(), "--no-session reused cached ZAF password"
+        bypassed = cli(*source, "--no-cache", "--output", out4, *zaf_option)
+        assert bypassed.returncode != 0 and not out4.exists(), "--no-cache reused cached ZAF password"
+    stop()
+
+    assert cli(*source, "--output", out4, "--password", bracketed).returncode == 0
+    assert identity(endpoint)[0] == 1, "discovered ZAF export did not cache the supplied password"
+    reused = cli(*source, *zaf, "--output", root / "zaf-out-5")
+    assert reused.returncode == 0 and not reused.stderr, "explicit ZAF did not reuse the discovered credential"
     stop()
     print("Verified ZAF-scoped session unlock, zone export reuse, and rename invariance")
 
@@ -197,6 +206,9 @@ def main():
         def cli(*args):
             return command(binary, root, env, *args)
 
+        def extract(output, *args):
+            return cli(archive, "--output", root / output, *args)
+
         def reap(pid):
             if not adopt:
                 return
@@ -217,18 +229,19 @@ def main():
                 reap(pid)
 
         try:
-            assert b"Session: inactive" in cli("--session-status").stdout
-            assert not socket_dir.exists(), "status created a session directory"
+            assert cli("--info", "--redact", archive).returncode == 0
+            assert not socket_dir.exists(), "public inspection created a session directory"
             code, _ = run([binary, archive], root, password + b"\n", env=env)
             assert code == 0 and (root / "test.txt").read_bytes() == expected, "interactive extraction failed"
             assert stat.S_IMODE(socket_dir.stat().st_mode) == 0o700
             assert stat.S_IMODE(endpoint.stat().st_mode) == 0o600
-            assert cli("--info", archive).returncode == 0, "info did not reuse the cached password"
-            report = cli("--session-status")
-            assert report.returncode == 0 and b"Session: active" in report.stdout and b"Entries: 1" in report.stdout
-            assert b"Remaining TTL:" in report.stdout and (not password or password not in report.stdout)
+            assert extract("interactive-reuse").returncode == 0, "extraction did not reuse the cached password"
             count, pid = identity(endpoint)
             assert count == 1
+            opcode, payload = packet(endpoint, 6)
+            assert opcode == 0x84
+            entries, minimum, maximum = struct.unpack("<HII", payload)
+            assert entries == 1 and 0 < minimum == maximum <= 900, "unexpected default cache lifetime"
             if sys.platform.startswith("linux"):
                 linux_status = Path(f"/proc/{pid}/status").read_text().splitlines()
                 assert any(line.startswith("VmLck:") and int(line.split()[1]) > 0 for line in linux_status)
@@ -242,33 +255,35 @@ def main():
                         raise AssertionError("the agent was dumpable by its user")
 
             opted_out = dict(env, DEZED_NO_SESSION="1")
-            for flags, test_env in ((["--no-session"], env), ([], opted_out)):
-                code, report = run([binary, "--info", *flags, archive], root, wrong + b"\n", env=test_env)
+            for flags, test_env in ((["--no-cache"], env), ([], opted_out)):
+                code, report = run([binary, *flags, archive, "--output", root / "opt-out"],
+                                   root, wrong + b"\n", env=test_env)
                 assert code != 0 and b"incorrect password" in report, "session opt-out reused the cache"
-            assert cli("--info", archive).returncode == 0, "an opt-out changed the cache"
+            assert extract("after-opt-out").returncode == 0, "an opt-out changed the cache"
 
-            assert cli("--unlock", "-p", wrong).returncode == 0
-            report = cli("--info", archive)
+            stale_password = wrong[1:-1]
+            put = struct.pack("<BBHIIH", 1, 0, 0, 10, 60, len(stale_password))
+            assert packet(endpoint, 2, put + stale_password) == (0x81, b"")
+            report = extract("stale-headless")
             assert report.returncode != 0 and b"incorrect password" in report.stderr
-            code, report = run([binary, "--info", archive], root, password + b"\n", env=env)
+            code, report = run([binary, archive, "--output", root / "stale-retry"], root, password + b"\n", env=env)
             assert code == 0 and b"cached password did not unlock" in report, "stale password was not retried"
-            assert cli("--info", archive).returncode == 0, "stale password was not updated"
+            assert extract("after-stale-retry").returncode == 0, "stale password was not updated"
             stop()
             stop()
 
-            assert cli("-p", bracketed, "--info", archive).returncode == 0
-            assert cli("-p", wrong, "--session", "--info", archive).returncode != 0
-            assert cli("--session", "--no-session", "--info", archive).returncode != 0
-            assert not endpoint.exists(), "an explicit password started an agent without a successful opt-in"
+            assert extract("explicit-opt-out", "--password", bracketed, "--no-cache").returncode == 0
+            assert extract("explicit-wrong", "--password", wrong).returncode != 0
+            assert not endpoint.exists(), "opt-out or failed extraction started a cache agent"
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-                def cache(_):
-                    result = cli("-p", bracketed, "-s", "--info", archive)
+                def cache(index):
+                    result = extract(f"explicit-{index}", "--password", bracketed)
                     assert result.returncode == 0 and not result.stderr, "concurrent cache update failed"
                     return identity(endpoint)[1]
 
                 assert len(set(pool.map(cache, range(5)))) == 1, "multiple agents started concurrently"
-            assert identity(endpoint)[0] == 1 and cli("--info", archive).returncode == 0
+            assert identity(endpoint)[0] == 1 and extract("explicit-reuse").returncode == 0
             check_protocol(endpoint)
             stop()
             check_zaf_session(cli, root, fixtures, bracketed, wrong, endpoint, stop)
@@ -276,12 +291,12 @@ def main():
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
                 stale.bind(str(endpoint))
                 endpoint.chmod(0o600)
-            assert cli("--unlock", "-p", bracketed, "--ttl", "2s").returncode != 0
-            assert cli("--unlock", "-p", bracketed, "--ttl", "10s").returncode == 0
-            assert cli("--info", archive).returncode == 0, "unlocked session was not reusable"
+            assert extract("invalid-ttl", "--password", bracketed, "--ttl", "2s").returncode != 0
+            assert extract("short-ttl", "--password", bracketed, "--ttl", "10s").returncode == 0
+            assert extract("reuse-before-expiry").returncode == 0, "unlocked session was not reusable"
             time.sleep(10.1)
             assert identity(endpoint)[0] == 0, "idle expiry did not clear the password"
-            assert cli("--info", archive).returncode != 0, "expired password was accepted"
+            assert extract("reuse-after-expiry").returncode != 0, "expired password was accepted"
 
             pid = identity(endpoint)[1]
             os.kill(pid, signal.SIGTERM)

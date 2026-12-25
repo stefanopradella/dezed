@@ -38,9 +38,10 @@ def run(command, directory, terminal_input, env=None, prompt=b"Password: "):
         os.close(master)
 
 
-def run_without_terminal(command, directory):
+def run_without_terminal(command, directory, env=None):
     try:
-        return subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        return subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=5)
     except subprocess.TimeoutExpired:
         raise AssertionError("non-interactive CLI command timed out") from None
 
@@ -110,12 +111,13 @@ def check_nested_files(binary, archive, directory, password, wrong_password):
     assert not list(outside.iterdir()), "extraction followed an output symlink"
 
 
-def check_info(binary, archive, directory, password, wrong_password):
+def check_info(binary, archive, directory):
     original = archive.read_bytes()
     env = dict(os.environ, TZ="UTC")
     command = [binary, "--info", archive.name]
-    code, report = run(command, directory, password, env=env)
-    assert code == 0, "could not inspect the archive"
+    result = run_without_terminal(command, directory, env=env)
+    assert result.returncode == 0 and not result.stderr, "could not inspect the archive without a password"
+    report = result.stdout
     assert b"Encryption: AES-CBC-CTS - 256 bits" in report, "wrong encryption description"
     assert b"Created by: ZoneCentral 0.83.10 (Format v2)" in report, "wrong creator or format"
     assert b"Created on: Monday, December 21, 2026, 4:14:08 PM UTC" in report, "wrong creation time"
@@ -123,17 +125,18 @@ def check_info(binary, archive, directory, password, wrong_password):
     references = [line for line in report.splitlines() if line.endswith(b".zaf (ZAF reference)")]
     assert len(references) == 1, "expected the stored ZAF reference"
 
-    code, report = run(command + ["--redact"], directory, password, env=env)
-    assert code == 0, "could not inspect the archive with redaction"
+    result = run_without_terminal(command + ["--redact"], directory, env=env)
+    assert result.returncode == 0 and not result.stderr, "could not inspect the archive with redaction"
+    report = result.stdout
     assert b"Created by: [redacted] (Format v2)" in report, "creator was disclosed"
     assert b"Created on: [redacted]" in report, "creation time was disclosed"
     assert b"  [redacted] (password)" in report and b"  Test (password)" not in report, "recipient was disclosed"
     assert b"  [redacted] (ZAF reference)" in report, "redacted ZAF reference is missing"
     assert references[0] not in report, "key-file name was disclosed"
 
-    code, report = run(command, directory, wrong_password, env=env)
-    assert code != 0 and b"incorrect password" in report, "info accepted the wrong password"
-    assert b"Encryption:" not in report, "info reported properties after failed authentication"
+    result = run_without_terminal([*command, "--password", "unused"], directory, env=env)
+    assert result.returncode != 0 and b"Usage:" in result.stderr, "info accepted an extraction password"
+    assert not result.stdout, "info reported properties for incompatible options"
     assert list(directory.iterdir()) == [archive], "info extracted files"
     assert archive.read_bytes() == original, "info modified the archive"
 
@@ -142,21 +145,20 @@ def check_password_options(binary, archive, directory, password, wrong_password,
     # One wrapper also preserves a password that already has enclosing brackets.
     bracketed = b"[" + password + b"]"
     destination = "non-interactive output"
-    result = run_without_terminal([binary, "-p", bracketed, "-o", destination, archive.name], directory)
+    result = run_without_terminal([binary, "--password", bracketed, "--output", destination, archive.name], directory)
     assert result.returncode == 0, "bracketed password extraction failed"
     assert not result.stderr, "password argument unexpectedly prompted or wrote to stderr"
     assert (directory / destination / "test.txt").read_bytes() == expected, "password option extracted wrong bytes"
 
-    result = run_without_terminal([binary, "-i", "-r", b"--password=" + bracketed, archive.name], directory)
-    assert result.returncode == 0 and b"[redacted] (password)" in result.stdout, "short info or redaction failed"
-    assert not result.stderr, "password argument unexpectedly prompted or wrote to stderr"
+    result = run_without_terminal([binary, b"--password=" + bracketed, "--output", "equals output", archive.name], directory)
+    assert result.returncode == 0 and not result.stderr, "inline password argument failed"
 
     for value in (wrong_password, b""):
-        result = run_without_terminal([binary, archive.name, "-i", "--password", value], directory)
+        result = run_without_terminal([binary, archive.name, "--password", value], directory)
         assert result.returncode != 0 and b"incorrect password" in result.stderr, "invalid password was accepted"
         assert b"Password:" not in result.stderr and not result.stdout, "invalid password triggered a prompt or report"
 
-    result = run_without_terminal([binary, "-p", b"x" * 1025, archive.name], directory)
+    result = run_without_terminal([binary, "--password", b"x" * 1025, archive.name], directory)
     assert result.returncode != 0 and b"invalid password argument" in result.stderr, "oversized password was accepted"
 
     bad_key = directory / "invalid.zaf"
@@ -165,11 +167,22 @@ def check_password_options(binary, archive, directory, password, wrong_password,
     assert result.returncode != 0 and b"ZAF key file" in result.stderr, "invalid ZAF went past preflight"
     assert b"password:" not in result.stderr.lower() and not result.stdout, "invalid ZAF prompted or produced a report"
 
-    for flag in ("-h", "--help"):
-        result = run_without_terminal([binary, flag], directory)
-        options = (b"-i, --info", b"-k, --keyfile", b"--zaf-info", b"--source PATH", b"-p, --password",
-                   b"-o, --output", b"--force", b"-r, --redact", b"-h, --help")
-        assert result.returncode == 0 and all(option in result.stdout for option in options), "help is incomplete"
+    result = run_without_terminal([binary, "--help"], directory)
+    options = (b"--info", b"--zaf", b"--zaf-info", b"--source PATH", b"--password", b"--output", b"--force",
+               b"--redact", b"--help", b"--version", b"--no-cache", b"--ttl", b"--lock")
+    assert result.returncode == 0 and all(option in result.stdout for option in options), "help is incomplete"
+    for removed in ("--unlock", "--session-status", "--session", "--no-session", "--keyfile",
+                    "-i", "-r", "-p", "-o", "-k", "-s", "-h"):
+        if removed.startswith("--"):
+            assert removed.encode() not in result.stdout, "help advertises a removed option"
+        invalid = run_without_terminal([binary, removed], directory)
+        assert invalid.returncode != 0 and b"Usage:" in invalid.stderr, "removed option was accepted"
+    assert (b"--remount" in result.stdout) == (b"unmount daemon drives" in result.stdout), \
+        "help advertises remount inconsistently with daemon support"
+
+    result = run_without_terminal([binary, "--version"], directory)
+    assert result.returncode == 0 and result.stdout.startswith(b"dezed ") and not result.stderr
+    assert b"Copyright" in result.stdout and b"GPL-3.0-or-later" in result.stdout
 
 
 def check_force(command, directory, output_file, password, wrong_password, expected):
@@ -200,16 +213,15 @@ def check_source_option(binary, archive, directory, password, expected, fixtures
     shutil.copyfile(archive, source)
     destination = directory / "named source output"
     result = run_without_terminal([binary, "--source", source.name, "--output", destination,
-                                   "-p", b"[" + password + b"]"], directory)
+                                   "--password", b"[" + password + b"]"], directory)
     assert result.returncode == 0 and not result.stderr, "named source extraction failed"
     assert (destination / "test.txt").read_bytes() == expected, "named source extracted wrong bytes"
 
-    result = run_without_terminal([binary, f"--source={source.name}", "--info", "--redact",
-                                   "-p", b"[" + password + b"]"], directory)
+    result = run_without_terminal([binary, f"--source={source.name}", "--info", "--redact"], directory)
     assert result.returncode == 0 and b"[redacted] (password)" in result.stdout, "named source inspection failed"
 
     for options in (["--source"], ["--source="], ["--source", source, "--source", archive],
-                    ["--source", source, archive], [archive, "--source", source], ["--unlock", "--source", source]):
+                    ["--source", source, archive], [archive, "--source", source], ["--lock", "--source", source]):
         result = run_without_terminal([binary, *options], directory)
         assert result.returncode != 0 and b"Usage:" in result.stderr, "invalid source options were accepted"
 
@@ -237,6 +249,8 @@ def check_source_option(binary, archive, directory, password, expected, fixtures
     control.unlink()
     control.write_bytes(b"test control file")
     check_directory_error(b"invalid or damaged zone control file", [binary, "--source", zone, "--info", "--redact"])
+    for identity_options in ([], ["--zaf", directory / "unused.zaf"]):
+        check_directory_error(b"requires --output DIR", [binary, "--source", zone, *identity_options])
 
     fixture = fixtures / "ex1" / "enc" / ".zcctl"
     if not fixture.is_file():
@@ -257,7 +271,7 @@ def check_source_option(binary, archive, directory, password, expected, fixtures
 
 def check_zone_zaf_discovery(binary, directory, source, key, files, password):
     destination = directory / "discovered zone output"
-    command = [binary, "--source", source, "--output", destination, "--no-session"]
+    command = [binary, "--source", source, "--output", destination, "--no-cache"]
     invalid = source / "00-invalid.zaf"
     invalid.write_bytes(b"not a ZAF")
     nested = source / "nested keys"
@@ -274,11 +288,11 @@ def check_zone_zaf_discovery(binary, directory, source, key, files, password):
 
     shutil.copyfile(key, source / "Test.ZAF")
     bracketed = b"[" + password + b"]"
-    explicit = run_without_terminal([*command, "--zaf", invalid, "-p", bracketed], directory)
+    explicit = run_without_terminal([*command, "--zaf", invalid, "--password", bracketed], directory)
     assert explicit.returncode != 0 and b"could not read or unlock the ZAF key file" in explicit.stderr
     assert not destination.exists(), "explicit ZAF fell back to a discovered access file"
 
-    wrong = run_without_terminal([*command, "-p", b"[incorrect test password]"], directory)
+    wrong = run_without_terminal([*command, "--password", b"[incorrect test password]"], directory)
     assert wrong.returncode != 0 and b"incorrect password" in wrong.stderr
     assert not destination.exists(), "discovery exported data with an incorrect password"
 
@@ -286,18 +300,18 @@ def check_zone_zaf_discovery(binary, directory, source, key, files, password):
     assert code == 0 and output.count(b"ZAF password: ") == 1, "discovery did not unlock with one prompt"
 
     automated = directory / "discovered command-line output"
-    result = run_without_terminal([binary, source, "--output", automated, "--no-session", "-p", bracketed], directory)
+    result = run_without_terminal([binary, source, "--output", automated, "--no-cache", "--password", bracketed], directory)
     assert result.returncode == 0 and not result.stderr, "discovery did not accept the supplied password"
     for file in files:
         expected = file.read_bytes()
         assert (destination / file.name).read_bytes() == expected, "prompted zone export differs"
         assert (automated / file.name).read_bytes() == expected, "command-line zone export differs"
 
-    conflict = run_without_terminal([*command, "-p", bracketed], directory)
+    conflict = run_without_terminal([*command, "--password", bracketed], directory)
     assert conflict.returncode != 0 and b"a conflicting output path already exists" in conflict.stderr
     existing = destination / files[0].name
     existing.write_bytes(b"old output")
-    forced = run_without_terminal([*command, "--force", "-p", bracketed], directory)
+    forced = run_without_terminal([*command, "--force", "--password", bracketed], directory)
     assert forced.returncode == 0 and not forced.stderr, "--force failed with a discovered ZAF"
     assert existing.read_bytes() == files[0].read_bytes(), "discovered ZAF export did not replace output"
 
@@ -320,7 +334,7 @@ def check_disposable_zone(binary, fixtures, directory, password):
     shutil.copyfile(control, source / control.name)
     for file in files:
         shutil.copyfile(fixture / file.name, source / file.name)
-    command = [binary, "--source", source, "--output", output, "--zaf", identities[0], "--no-session"]
+    command = [binary, "--source", source, "--output", output, "--zaf", identities[0], "--no-cache"]
 
     code, _ = run(command, directory, password + b"\n", prompt=b"ZAF password: ")
     assert code == 0, "disposable zone export failed"
@@ -333,7 +347,7 @@ def check_disposable_zone(binary, fixtures, directory, password):
     linked_source.symlink_to(source, target_is_directory=True)
     linked_output = directory / "disposable linked output"
     code, _ = run([binary, "--source", linked_source, "--output", linked_output, "--zaf", identities[0],
-                   "--no-session"], directory, password + b"\n", prompt=b"ZAF password: ")
+                   "--no-cache"], directory, password + b"\n", prompt=b"ZAF password: ")
     assert code == 0, "disposable zone export through symlinked root failed"
     for name in expected:
         assert (linked_output / name).read_bytes() == (reference / name).read_bytes(), "symlinked zone plaintext differs"
@@ -343,10 +357,14 @@ def check_disposable_zone(binary, fixtures, directory, password):
     test2_dir = fixture / "test2"
     test2_zed = fixture / "test2.zed"
     if test2_dir.is_dir() and test2_zed.is_file():
+        result = run_without_terminal([binary, "--source", test2_zed, "--info", "--redact",
+                                       "--zaf", identities[0]], directory)
+        assert result.returncode == 0 and not result.stderr, "archive inspection did not match the public ZAF"
+        assert b"Encrypted container information" in result.stdout
         test2_ref = directory / "disposable test2 reference"
         result = run_without_terminal([binary, "--source", test2_zed, "--zaf", identities[0],
-                                       "--output", test2_ref, "--no-session",
-                                       "-p", b"[" + password + b"]"], directory)
+                                       "--output", test2_ref, "--no-cache",
+                                       "--password", b"[" + password + b"]"], directory)
         assert result.returncode == 0 and not result.stderr, "disposable test2.zed extraction failed"
         test2_source = directory / "disposable test2 zone"
         test2_source.mkdir()
@@ -354,8 +372,8 @@ def check_disposable_zone(binary, fixtures, directory, password):
         shutil.copytree(test2_dir, test2_source / "test2")
         test2_output = directory / "disposable test2 output"
         result = run_without_terminal([binary, "--source", test2_source, "--zaf", identities[0],
-                                       "--output", test2_output, "--no-session",
-                                       "-p", b"[" + password + b"]"], directory)
+                                       "--output", test2_output, "--no-cache",
+                                       "--password", b"[" + password + b"]"], directory)
         assert result.returncode == 0 and not result.stderr, "disposable test2 zone export failed"
         ref_files = sorted(file.name for file in test2_ref.iterdir() if file.is_file())
         out_files = sorted(file.name for file in (test2_output / "test2").iterdir() if file.is_file())
@@ -376,18 +394,24 @@ def main():
     except FileNotFoundError:
         print("Skipped: local mock password fixture is missing")
         return 77
+    archive_fixture = fixtures / "Test_clean.zed"
+    expected_fixture = fixtures / "expected/test.txt"
+    if not archive_fixture.is_file() or not expected_fixture.is_file():
+        print("Skipped: local archive or expected fixture is missing")
+        return 77
+
     password = password.removesuffix(b"\r\n").removesuffix(b"\n")
-    expected = (fixtures / "expected/test.txt").read_bytes()
+    expected = expected_fixture.read_bytes()
     wrong_password = b"wrong password" if password != b"wrong password" else b"invalid password"
 
     with tempfile.TemporaryDirectory(prefix="dezed-test-") as temp:
         directory = Path(temp)
         archive = directory / "Test.zed"
         output_file = directory / "test.txt"
-        shutil.copyfile(fixtures / "Test_clean.zed", archive)
+        shutil.copyfile(archive_fixture, archive)
         command = [binary, archive.name]
 
-        check_info(binary, archive, directory, password + b"\n", wrong_password + b"\n")
+        check_info(binary, archive, directory)
         print("Verified --info, redaction, and read-only behavior")
 
         for input_bytes in (wrong_password + b"\n", b"\n"):
@@ -423,14 +447,14 @@ def main():
         check_force(command, directory, output_file, password + b"\n", wrong_password + b"\n", expected)
 
         invalid_options = (["--output"], ["--output="], ["--output=one", "--output=two"],
-                           ["--info", "--output=one"], ["--redact"], ["-p"], ["-p=one", "--password=two"],
+                           ["--info", "--output=one"], ["--redact"], ["--password"], ["--password=one", "--password=two"],
                            ["--info", "--force"], ["--force", "--force"], ["--force=true"])
         for options in invalid_options:
             invalid = run_without_terminal(command + list(options), directory)
             assert invalid.returncode != 0 and b"Usage:" in invalid.stderr, "invalid option was accepted"
 
         check_password_options(binary, archive, directory, password, wrong_password, expected)
-        print("Verified CLI passwords, short aliases, and usage help")
+        print("Verified CLI passwords, version, and usage help")
 
         check_source_option(binary, archive, directory, password, expected, fixtures)
         print("Verified --source extraction, inspection, and directory validation")

@@ -97,6 +97,7 @@ void Supervisor::stop() {
 }
 
 void Supervisor::lockMounts() {
+    std::lock_guard operation(volumeOperations_);
     std::vector<std::unique_ptr<WorkerHandle>> toStop;
     {
         std::lock_guard lock(mutex_);
@@ -116,6 +117,7 @@ void Supervisor::lockMounts() {
     stopAndJoin(toStop);
 }
 void Supervisor::remount() {
+    std::lock_guard operation(volumeOperations_);
     std::vector<WorkerStartRequest> requests;
     {
         std::lock_guard lock(mutex_);
@@ -230,6 +232,7 @@ void Supervisor::launchRequests(const std::vector<WorkerStartRequest>& requests)
 }
 
 void Supervisor::handleVolumeEvent(const VolumeEvent& event) {
+    std::lock_guard operation(volumeOperations_);
     std::vector<std::unique_ptr<WorkerHandle>> toStop;
     std::vector<WorkerStartRequest> toLaunch;
     {

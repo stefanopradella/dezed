@@ -24,12 +24,6 @@
 namespace dezed::daemon {
 namespace {
 
-volatile std::sig_atomic_t gStopDaemon = 0;
-
-void onDaemonSignal(int) {
-    gStopDaemon = 1;
-}
-
 class FuseMountAdapter final : public MountAdapter {
 public:
     explicit FuseMountAdapter(int stopFd) : stopFd_(stopFd) {}
@@ -191,13 +185,6 @@ private:
 } // namespace
 
 int runLinuxDaemon() {
-    gStopDaemon = 0;
-    struct sigaction sa{};
-    sa.sa_handler = onDaemonSignal;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, nullptr);
-    sigaction(SIGINT, &sa, nullptr);
-    sigaction(SIGHUP, &sa, nullptr);
     (void)dezed::ensureDefaultDaemonConfig(dezed::defaultDaemonConfigPath());
 
     std::unique_ptr<VolumeMonitor> monitor;
@@ -231,16 +218,7 @@ int runLinuxDaemon() {
         .enableReadWrite = enableRw,
     });
 
-    if (!supervisor.start()) {
-        std::cerr << "dezed: could not start USB volume monitor\n";
-        return EXIT_FAILURE;
-    }
-
-    while (!gStopDaemon) {
-        ::pause();
-    }
-    supervisor.stop();
-    return EXIT_SUCCESS;
+    return serveLinuxDaemon(supervisor);
 }
 
 int runLinuxMountWorker() {
