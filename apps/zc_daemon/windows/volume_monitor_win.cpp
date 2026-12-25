@@ -113,6 +113,8 @@ char firstDriveLetter(DWORD mask) {
 struct WindowState {
     WindowsVolumeMonitor* monitor = nullptr;
     VolumeMonitor::EventCallback callback;
+    std::function<void()> onLock;
+    std::function<void()> onRemount;
     std::function<std::string(const std::string&, char, std::uint64_t&, bool)> assignId;
 };
 
@@ -157,6 +159,14 @@ LRESULT CALLBACK monitorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return TRUE;
     }
+    if (msg == RegisterWindowMessageW(L"dezed-lock-mounts-v1") && state && state->onLock) {
+        state->onLock();
+        return 1;
+    }
+    if (msg == RegisterWindowMessageW(L"dezed-remount-v1") && state && state->onRemount) {
+        state->onRemount();
+        return 1;
+    }
     if (msg == WM_QUERYENDSESSION) {
         return TRUE;
     }
@@ -169,7 +179,8 @@ LRESULT CALLBACK monitorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
 } // namespace
 
-WindowsVolumeMonitor::WindowsVolumeMonitor() = default;
+WindowsVolumeMonitor::WindowsVolumeMonitor(std::function<void()> onLock, std::function<void()> onRemount)
+    : onLock_(std::move(onLock)), onRemount_(std::move(onRemount)) {}
 
 WindowsVolumeMonitor::~WindowsVolumeMonitor() {
     stop();
@@ -243,6 +254,8 @@ bool WindowsVolumeMonitor::start(EventCallback onEvent) {
         WindowState state{
             .monitor = this,
             .callback = onEvent_,
+            .onLock = onLock_,
+            .onRemount = onRemount_,
             .assignId = [this](const std::string& guid, char letter, std::uint64_t& gen, bool isArrival) {
                 return assignIdentity(guid, letter, gen, isArrival);
             },

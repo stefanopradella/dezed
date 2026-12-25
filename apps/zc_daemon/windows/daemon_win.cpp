@@ -67,12 +67,40 @@ bool readStdinLine(std::string& line) {
 
 } // namespace
 
+bool lockWindowsDaemonMounts() {
+    const UINT message = RegisterWindowMessageW(L"dezed-lock-mounts-v1");
+    if (!message) return false;
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"dezed-usb-volume-monitor", nullptr))) {
+        DWORD_PTR result = 0;
+        if (!SendMessageTimeoutW(window, message, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                                 30000, &result) || result != 1) {
+            return false;
+        }
+    }
+    return true;
+}
+bool remountWindowsDaemonMounts() {
+    const UINT message = RegisterWindowMessageW(L"dezed-remount-v1");
+    if (!message) return false;
+    bool found = false;
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"dezed-usb-volume-monitor", nullptr))) {
+        found = true;
+        DWORD_PTR result = 0;
+        if (!SendMessageTimeoutW(window, message, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                                 30000, &result) || result != 1) return false;
+    }
+    return found;
+}
 int runWindowsDaemon() {
     // Also detach when invoked through an older startup entry or from a shell.
     FreeConsole();
     (void)dezed::ensureDefaultDaemonConfig(dezed::defaultDaemonConfigPath());
     dezed::fs::cleanupStaleExplorerDriveEntries();
-    WindowsVolumeMonitor monitor;
+    Supervisor* supervisorPtr = nullptr;
+    WindowsVolumeMonitor monitor([&] { if (supervisorPtr) supervisorPtr->lockMounts(); },
+                                 [&] { if (supervisorPtr) supervisorPtr->remount(); });
     ProcessWorkerLauncher launcher;
     Supervisor supervisor(monitor, launcher, SupervisorOptions{
         .isOwnMount = [](const VolumeDescriptor&) { return false; },
@@ -80,6 +108,7 @@ int runWindowsDaemon() {
         .onNotice = nullptr,
         .enableReadWrite = true,
     });
+    supervisorPtr = &supervisor;
     if (!supervisor.start()) {
         return 1;
     }

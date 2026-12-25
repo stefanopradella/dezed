@@ -76,6 +76,7 @@ struct WorkerStartRequest {
     std::string label;
     bool sourceWritable = false;
     MountMode requestedMode = MountMode::readOnly;
+    bool forcePrompt = false;
 };
 
 struct WorkerEvent {

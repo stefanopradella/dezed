@@ -518,6 +518,8 @@ std::string encodeWorkerStartRequest(const WorkerStartRequest& request) {
     appendJsonString(out, request.label);
     out += ",\"sourceWritable\":";
     out += request.sourceWritable ? "true" : "false";
+    out += ",\"forcePrompt\":";
+    out += request.forcePrompt ? "true" : "false";
     out += ",\"requestedMode\":";
     appendJsonString(out, modeToString(request.requestedMode));
     out += "}\n";
@@ -533,6 +535,7 @@ bool decodeWorkerStartRequest(std::string_view line, WorkerStartRequest& request
         if (key == "mountRoot") return p.parseString(parsed.mountRoot);
         if (key == "label") return p.parseString(parsed.label);
         if (key == "sourceWritable") return p.parseBool(parsed.sourceWritable);
+        if (key == "forcePrompt") return p.parseBool(parsed.forcePrompt);
         if (key == "requestedMode") {
             std::string mode;
             return p.parseString(mode) && modeFromString(mode, parsed.requestedMode);

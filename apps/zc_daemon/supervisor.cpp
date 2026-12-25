@@ -96,6 +96,50 @@ void Supervisor::stop() {
     stopAndJoin(toStop);
 }
 
+void Supervisor::lockMounts() {
+    std::vector<std::unique_ptr<WorkerHandle>> toStop;
+    {
+        std::lock_guard lock(mutex_);
+        for (auto& [id, att] : attachments_) {
+            att.suppressed = true;
+            att.state = WorkerState::stopped;
+            att.mountTarget.clear();
+            if (auto worker = detachWorkerLocked(att)) {
+                toStop.push_back(std::move(worker));
+            }
+        }
+        for (auto& worker : retired_) {
+            toStop.push_back(std::move(worker));
+        }
+        retired_.clear();
+    }
+    stopAndJoin(toStop);
+}
+void Supervisor::remount() {
+    std::vector<WorkerStartRequest> requests;
+    {
+        std::lock_guard lock(mutex_);
+        if (!running_) return;
+        for (auto& [id, att] : attachments_) {
+            if (!att.active || !att.suppressed || att.hasWorker) continue;
+            att.suppressed = false;
+            att.hasWorker = true;
+            att.state = WorkerState::starting;
+            att.mountTarget.clear();
+            requests.push_back(WorkerStartRequest{
+                .volumeId = att.volume.volumeId,
+                .generation = att.generation,
+                .mountRoot = att.volume.mountRoot.generic_string(),
+                .label = att.volume.label,
+                .sourceWritable = att.volume.isWritable,
+                .requestedMode = (options_.enableReadWrite && att.volume.isWritable)
+                    ? MountMode::readWrite : MountMode::readOnly,
+                .forcePrompt = true,
+            });
+        }
+    }
+    launchRequests(requests);
+}
 void Supervisor::reconcileVolumeLocked(const VolumeDescriptor& volume,
                                        std::vector<std::unique_ptr<WorkerHandle>>& toStop,
                                        std::vector<WorkerStartRequest>& toLaunch) {
@@ -226,7 +270,7 @@ void Supervisor::handleWorkerEvent(const WorkerEvent& event) {
     {
         std::lock_guard lock(mutex_);
         const auto it = attachments_.find(event.volumeId);
-        if (it == attachments_.end() || !it->second.active || it->second.generation != event.generation) {
+        if (it == attachments_.end() || !it->second.active || !it->second.hasWorker || it->second.generation != event.generation) {
             return; // Stale completion for removed or superseded attachment.
         }
         auto& att = it->second;

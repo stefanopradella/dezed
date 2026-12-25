@@ -104,6 +104,39 @@ public:
     }
 };
 
+void testLockMounts() {
+    FakeMonitor monitor;
+    FakeLauncher launcher;
+    monitor.initial = {
+        VolumeDescriptor{"a", 1, "/media/a", "A", true, true},
+        VolumeDescriptor{"b", 1, "/media/b", "B", true, false},
+    };
+    Supervisor supervisor(monitor, launcher);
+    CHECK(supervisor.start());
+    CHECK(launcher.count() == 2);
+    auto a = launcher.at(0);
+    auto b = launcher.at(1);
+    a->emit(WorkerEvent{"a", 1, WorkerState::ready, MountMode::readOnly, "/mount/a", WorkerFailure::none, ""});
+    supervisor.lockMounts();
+    CHECK(a->stopCalled && a->joined && b->stopCalled && b->joined);
+    for (const auto& snapshot : supervisor.snapshots()) {
+        CHECK(snapshot.suppressed && snapshot.mountTarget.empty());
+    }
+    a->emit(WorkerEvent{"a", 1, WorkerState::ready, MountMode::readOnly, "/mount/a", WorkerFailure::none, ""});
+    monitor.emit(VolumeEvent{VolumeEventKind::arrived, {"a", 1, "/media/a", "A", true, true}});
+    CHECK(launcher.count() == 2);
+    CHECK(supervisor.snapshots()[0].mountTarget.empty());
+    supervisor.remount();
+    CHECK(launcher.count() == 4);
+    CHECK(launcher.at(2)->request.forcePrompt && launcher.at(3)->request.forcePrompt);
+    supervisor.remount();
+    CHECK(launcher.count() == 4);
+    monitor.emit(VolumeEvent{VolumeEventKind::removed, {"a", 1, "/media/a", "A", true, true}});
+    monitor.emit(VolumeEvent{VolumeEventKind::arrived, {"a", 2, "/media/a", "A", true, true}});
+    CHECK(launcher.count() == 5);
+    CHECK(!launcher.at(4)->request.forcePrompt);
+    supervisor.stop();
+}
 void testIpcCodec() {
     WorkerStartRequest req{
         .volumeId = "vol-1\"quoted",
@@ -112,6 +145,7 @@ void testIpcCodec() {
         .label = "Backup\\1",
         .sourceWritable = true,
         .requestedMode = MountMode::readWrite,
+        .forcePrompt = true,
     };
     const std::string encoded = encodeWorkerStartRequest(req);
     WorkerStartRequest decoded;
@@ -122,6 +156,7 @@ void testIpcCodec() {
     CHECK(decoded.label == req.label);
     CHECK(decoded.sourceWritable == req.sourceWritable);
     CHECK(decoded.requestedMode == req.requestedMode);
+    CHECK(decoded.forcePrompt);
 
     WorkerEvent ev{
         .volumeId = "vol-1",
@@ -240,7 +275,9 @@ void testWorkerSession() {
 
     class FakeCache final : public dezed::SessionCache {
     public:
+        int reads = 0;
         session::Result get(PasswordBuffer<char>&, std::span<const std::uint8_t>) override {
+            ++reads;
             return session::Result::missing;
         }
         session::Result put(const PasswordBuffer<char>&, std::uint32_t, std::span<const std::uint8_t>) override {
@@ -299,6 +336,21 @@ void testWorkerSession() {
     CHECK(emitted[0].state == WorkerState::ready && emitted[0].actualMode == MountMode::readOnly);
     CHECK(emitted[1].state == WorkerState::stopped);
 
+    // Explicit remount must prompt rather than reuse another drive's cached password.
+    cache.reads = 0;
+    req.forcePrompt = true;
+    rc = runMountWorkerSession(req, prompter, mounter, cache, WorkerDependencies{
+        .loadConfig = [] { return dezed::DaemonConfigResult{}; },
+        .prepareZaf = [](const zc_zaf_request&, std::uint8_t* scope) { scope[0] = 7; return ZC_OK; },
+        .openZone = [](const zc_zaf_request&, MountMode, zc_zone_handle* out) {
+            *out = 99;
+            return ZC_OK;
+        },
+        .syncZone = [](zc_zone_handle) { return ZC_OK; },
+        .closeZone = [](zc_zone_handle) { return ZC_OK; },
+    });
+    CHECK(rc == 0 && cache.reads == 0);
+    req.forcePrompt = false;
     // Non-zone volume emits notAZone without prompting.
     TempDir plain;
     emitted.clear();
@@ -414,6 +466,7 @@ void testWorkerSession() {
 } // namespace
 
 int main() {
+    testLockMounts();
     testIpcCodec();
     testSupervisorLifecycle();
     testWorkerSession();

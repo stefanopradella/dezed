@@ -143,7 +143,8 @@ After a successful interactive extraction or inspection, `dezed` caches the pass
 | Option | Effect |
 | --- | --- |
 | `--unlock` | Prompt once and cache the password without opening an archive. Can also take `-p`. |
-| `--lock` | Wipe the cached passwords and stop the agent. |
+| `--remount` | On Windows, ask the running daemon to retry connected, locked drives, prompting for each password. |
+| `--lock` | Wipe cached passwords and stop the agent. On Windows, also unmount daemon-managed drives; use `--remount` or reconnect the USB drive to unlock them again. |
 | `--session-status` | Show whether the agent is running, the entry count, and remaining TTL. |
 | `--no-session` | Bypass the agent for this archive command. `DEZED_NO_SESSION=1` has the same effect. |
 | `-s`, `--session` | Cache a `-p` password after successful extraction or inspection. |

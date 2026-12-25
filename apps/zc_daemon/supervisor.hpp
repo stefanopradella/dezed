@@ -38,6 +38,8 @@ public:
 
     bool start();
     void stop();
+    void lockMounts();
+    void remount();
 
     void handleVolumeEvent(const VolumeEvent& event);
     void handleWorkerEvent(const WorkerEvent& event);

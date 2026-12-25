@@ -94,7 +94,7 @@ int runMountWorkerSession(const WorkerStartRequest& request,
         return st;
     };
     const ZoneUnlockOptions unlockOptions{
-        .allowCacheRead = allowCache,
+        .allowCacheRead = allowCache && !request.forcePrompt,
         .allowCacheWrite = allowCache,
         .promptOnStaleCache = true,
         .retryOnWrongPassword = !prompter.supportsInlineValidation(),

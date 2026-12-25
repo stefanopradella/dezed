@@ -50,7 +50,7 @@ struct SessionOptions {
     std::uint32_t idleSeconds = session::DEFAULT_IDLE_SECONDS;
 };
 
-enum class SessionCommand { none, unlock, lock, status };
+enum class SessionCommand { none, unlock, lock, remount, status };
 
 bool copyPassword(Argument value, PasswordBuffer<char>& password) {
     if (value.size() > MAX_PASSWORD_BYTES) {
@@ -343,12 +343,31 @@ int runSessionCommand(SessionCommand command, const char* zafPath, ArgumentChara
         }
         return EXIT_SUCCESS;
     }
-    if (command == SessionCommand::lock) {
-        if (session::lock() == session::Result::error) {
-            std::cerr << "dezed: could not lock the session agent\n";
+    if (command == SessionCommand::remount) {
+#if defined(_WIN32) && defined(DEZED_DAEMON)
+        if (!dezed::daemon::remountWindowsDaemonMounts()) {
+            std::cerr << "dezed: could not contact a running daemon to remount drives\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
+#else
+        std::cerr << "dezed: --remount requires a Windows build with daemon support\n";
+        return EXIT_FAILURE;
+#endif
+    }
+    if (command == SessionCommand::lock) {
+        bool ok = true;
+#if defined(_WIN32) && defined(DEZED_DAEMON)
+        if (!dezed::daemon::lockWindowsDaemonMounts()) {
+            std::cerr << "dezed: could not unmount daemon drives\n";
+            ok = false;
+        }
+#endif
+        if (session::lock() == session::Result::error) {
+            std::cerr << "dezed: could not lock the session agent\n";
+            ok = false;
+        }
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     session::Status info;
@@ -384,6 +403,7 @@ int usage(bool help) {
            << "       dezed --zaf-info FILE [-r]\n"
            << "       dezed --unlock [--zaf FILE] [--ttl DURATION] [-p PASSWORD]\n"
            << "       dezed --lock\n"
+           << "       dezed --remount\n"
            << "       dezed --session-status\n"
 #ifdef DEZED_FUSE
            << "       dezed --source ZONE [--zaf FILE] --mount [DIR]\n"
@@ -405,7 +425,8 @@ int usage(bool help) {
            << "      --no-session         Bypass the session cache for this command\n"
            << "      --ttl DURATION       Idle timeout for new entries (10s to 24h, default 15m)\n"
            << "      --unlock             Cache a password from a hidden prompt or -p\n"
-           << "      --lock               Clear and stop the session agent\n"
+           << "      --lock               Clear the session cache; on Windows, unmount daemon drives\n"
+           << "      --remount            Retry locked Windows daemon drives\n"
            << "      --session-status     Show whether the agent is active and its remaining TTL\n\n"
            << "Zone export without --zaf searches the source directory for ZAF files.\n"
            << "Interactive passwords are cached after success. Use --no-session for a one-off prompt.\n"
@@ -617,7 +638,7 @@ int run(int argc, ArgumentCharacter** argv) {
                 switchValue = true;
                 continue;
             }
-            if (matches(arg, "--unlock") || matches(arg, "--lock") || matches(arg, "--session-status")) {
+            if (matches(arg, "--unlock") || matches(arg, "--lock") || matches(arg, "--remount") || matches(arg, "--session-status")) {
                 if (command != SessionCommand::none) {
                     return usage(false);
                 }
@@ -625,6 +646,8 @@ int run(int argc, ArgumentCharacter** argv) {
                     command = SessionCommand::unlock;
                 } else if (matches(arg, "--lock")) {
                     command = SessionCommand::lock;
+                } else if (matches(arg, "--remount")) {
+                    command = SessionCommand::remount;
                 } else {
                     command = SessionCommand::status;
                 }
