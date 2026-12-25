@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <climits>
 #include <cstring>
 #include <filesystem>
@@ -26,7 +27,17 @@ inline void dezedWinFspReadWriteBarrier() { __asm__ __volatile__("" ::: "memory"
 #define _ReadWriteBarrier dezedWinFspReadWriteBarrier
 #define DEZED_RESTORE_READ_WRITE_BARRIER
 #endif
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunknown-pragmas"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wattributes"
+#pragma GCC diagnostic ignored "-Wparentheses"
+#endif
 #include <winfsp/winfsp.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 #ifdef DEZED_RESTORE_READ_WRITE_BARRIER
 #pragma pop_macro("_ReadWriteBarrier")
 #undef DEZED_RESTORE_READ_WRITE_BARRIER
@@ -1163,12 +1174,12 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     using StopFn = VOID(NTAPI*)(FSP_FILE_SYSTEM*);
     using DeleteFn = VOID(NTAPI*)(FSP_FILE_SYSTEM*);
 
-    const auto pCreate = reinterpret_cast<CreateFn>(GetProcAddress(dll, "FspFileSystemCreate"));
-    const auto pSetMount = reinterpret_cast<SetMountFn>(GetProcAddress(dll, "FspFileSystemSetMountPoint"));
-    const auto pStart = reinterpret_cast<StartFn>(GetProcAddress(dll, "FspFileSystemStartDispatcher"));
-    const auto pStop = reinterpret_cast<StopFn>(GetProcAddress(dll, "FspFileSystemStopDispatcher"));
-    const auto pDelete = reinterpret_cast<DeleteFn>(GetProcAddress(dll, "FspFileSystemDelete"));
-    const auto pAddDirInfo = reinterpret_cast<decltype(&FspFileSystemAddDirInfo)>(
+    const auto pCreate = std::bit_cast<CreateFn>(GetProcAddress(dll, "FspFileSystemCreate"));
+    const auto pSetMount = std::bit_cast<SetMountFn>(GetProcAddress(dll, "FspFileSystemSetMountPoint"));
+    const auto pStart = std::bit_cast<StartFn>(GetProcAddress(dll, "FspFileSystemStartDispatcher"));
+    const auto pStop = std::bit_cast<StopFn>(GetProcAddress(dll, "FspFileSystemStopDispatcher"));
+    const auto pDelete = std::bit_cast<DeleteFn>(GetProcAddress(dll, "FspFileSystemDelete"));
+    const auto pAddDirInfo = std::bit_cast<decltype(&FspFileSystemAddDirInfo)>(
         GetProcAddress(dll, "FspFileSystemAddDirInfo"));
     if (!pCreate || !pSetMount || !pStart || !pStop || !pDelete || !pAddDirInfo) {
         FreeLibrary(dll);
@@ -1218,7 +1229,8 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     auto iface = makeWinFspInterface();
 
     FSP_FILE_SYSTEM* fs = nullptr;
-    const NTSTATUS created = pCreate(L"" FSP_FSCTL_DISK_DEVICE_NAME, &params, &iface, &fs);
+    wchar_t deviceName[] = L"" FSP_FSCTL_DISK_DEVICE_NAME;
+    const NTSTATUS created = pCreate(deviceName, &params, &iface, &fs);
     if (!NT_SUCCESS(created)) {
         FreeLibrary(dll);
         errorMessage = "could not create WinFsp filesystem instance";
