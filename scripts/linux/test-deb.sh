@@ -20,7 +20,11 @@ test -n "$unit_file"
 grep -q '^ExecStart=/usr/bin/dezed --run-daemon$' "$unit_file"
 grep -q '^WantedBy=graphical-session.target$' "$unit_file"
 test -f "$inspect_dir/usr/share/doc/dezed/LICENSE"
+test -s "$inspect_dir/usr/share/doc/dezed/THIRD_PARTY_NOTICES.txt"
 test -f "$inspect_dir/usr/share/doc/dezed/README.md"
+app_id=io.github.stefanopradella.dezed
+test -s "$inspect_dir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
+test -s "$inspect_dir/usr/share/metainfo/$app_id.metainfo.xml"
 
 if command -v ldd >/dev/null 2>&1; then
     ldd_out=$(ldd "$inspect_dir/usr/bin/dezed")

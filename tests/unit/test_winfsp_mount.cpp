@@ -65,13 +65,16 @@ int main() {
     CHECK(!isProtectedZonePath("Prova1.txt"));
 
     // Verify Explorer left-bar drive registration metadata helpers.
-    CHECK(explorerDriveClsid('X') == L"{7D4E8C10-5A3B-4E21-9F60-000000000058}");
-    CHECK(explorerDriveClsid('Y') == L"{7D4E8C10-5A3B-4E21-9F60-000000000059}");
-    CHECK(explorerDriveClsid('Z') == L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}");
+    CHECK(explorerDriveClsid('X') == L"{7D4E8C10-5A3B-4E21-9F61-000000000058}");
+    CHECK(explorerDriveClsid('Y') == L"{7D4E8C10-5A3B-4E21-9F61-000000000059}");
+    CHECK(explorerDriveClsid('Z') == L"{7D4E8C10-5A3B-4E21-9F61-00000000005A}");
+    CHECK(explorerDriveClsid('X', true) == L"{7D4E8C10-5A3B-4E21-9F60-000000000058}");
+    CHECK(explorerDriveClsid('Y', true) == L"{7D4E8C10-5A3B-4E21-9F60-000000000059}");
+    CHECK(explorerDriveClsid('Z', true) == L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}");
     CHECK(explorerDriveClsid('C').empty());
-    CHECK(explorerDriveSortOrder('X') == 0x51);
-    CHECK(explorerDriveSortOrder('Y') == 0x52);
-    CHECK(explorerDriveSortOrder('Z') == 0x53);
+    CHECK(explorerDriveSortOrder('X') == 0x4D);
+    CHECK(explorerDriveSortOrder('Y') == 0x4E);
+    CHECK(explorerDriveSortOrder('Z') == 0x4F);
     CHECK(explorerDriveSortOrder('X') < explorerDriveSortOrder('Y'));
     CHECK(explorerDriveSortOrder('Y') < explorerDriveSortOrder('Z'));
     CHECK(formatWinFspVolumeLabel("", true) == "dezed");

@@ -1,0 +1,3 @@
+dist/dezed_1.1.0_amd64.deb
+dist/dezed-1.1.0-setup-x64.exe
+dist/SHA256SUMS

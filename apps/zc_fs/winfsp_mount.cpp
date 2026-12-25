@@ -73,21 +73,27 @@ std::wstring queryWinFspDllPath() {
     return L"winfsp-x64.dll";
 }
 
-std::wstring explorerDriveClsid(char letter) {
+std::wstring explorerDriveClsid(char letter, bool legacy = false) {
+    const wchar_t* suffix = nullptr;
     switch (letter) {
-    case 'X': return L"{7D4E8C10-5A3B-4E21-9F60-000000000058}";
-    case 'Y': return L"{7D4E8C10-5A3B-4E21-9F60-000000000059}";
-    case 'Z': return L"{7D4E8C10-5A3B-4E21-9F60-00000000005A}";
+    case 'X': suffix = L"58}"; break;
+    case 'Y': suffix = L"59}"; break;
+    case 'Z': suffix = L"5A}"; break;
     default: return {};
     }
+    // Explorer caches placement by CLSID even after the sort index changes.
+    const std::wstring prefix = legacy ? L"{7D4E8C10-5A3B-4E21-9F60-0000000000"
+                                       : L"{7D4E8C10-5A3B-4E21-9F61-0000000000";
+    return prefix + suffix;
 }
 
 DWORD explorerDriveSortOrder(char letter) {
+    // Keep dezed drives together between the Quick Access divider and This PC.
     switch (letter) {
-    case 'X': return 0x51;
-    case 'Y': return 0x52;
-    case 'Z': return 0x53;
-    default: return 0x51;
+    case 'X': return 0x4D;
+    case 'Y': return 0x4E;
+    case 'Z': return 0x4F;
+    default: return 0x4D;
     }
 }
 
@@ -196,12 +202,40 @@ void writeExplorerClsidKeys(const std::wstring& clsidKey, const std::wstring& ti
     setRegDwordValue(HKEY_CURRENT_USER, clsidKey + L"\\ShellFolder", L"Attributes", 0xF080004Du);
 }
 
+bool removeExplorerDriveEntry(const std::wstring& clsid) {
+    PIDLIST_ABSOLUTE itemPidl = parseExplorerClsidPidl(clsid);
+    const std::wstring nsKey =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
+    const bool removed = RegDeleteTreeW(HKEY_CURRENT_USER, nsKey.c_str()) == ERROR_SUCCESS;
+
+    HKEY hideKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+                      0, KEY_SET_VALUE, &hideKey) == ERROR_SUCCESS) {
+        RegDeleteValueW(hideKey, clsid.c_str());
+        RegCloseKey(hideKey);
+    }
+    const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
+    const std::wstring wowClsidKey = L"Software\\Classes\\WOW6432Node\\CLSID\\" + clsid;
+    RegDeleteTreeW(HKEY_CURRENT_USER, clsidKey.c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, wowClsidKey.c_str());
+
+    if (itemPidl) {
+        if (removed) {
+            SHChangeNotify(SHCNE_RMDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
+        }
+        CoTaskMemFree(itemPidl);
+    }
+    return removed;
+}
+
 void registerExplorerDriveEntry(char letter, const std::wstring& label) {
     const std::wstring clsid = explorerDriveClsid(letter);
     if (clsid.empty()) {
         return;
     }
     ScopedComInit com;
+    removeExplorerDriveEntry(explorerDriveClsid(letter, true));
     const std::wstring title = explorerDriveDisplayTitle(label, letter);
     const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
     const DWORD sortOrder = explorerDriveSortOrder(letter);
@@ -228,42 +262,17 @@ void registerExplorerDriveEntry(char letter, const std::wstring& label) {
     }
 }
 
-void unregisterExplorerDriveEntry(char letter, bool notifyShell) {
+void unregisterExplorerDriveEntry(char letter) {
     const std::wstring clsid = explorerDriveClsid(letter);
     if (clsid.empty()) {
         return;
     }
     ScopedComInit com;
-    PIDLIST_ABSOLUTE itemPidl = notifyShell ? parseExplorerClsidPidl(clsid) : nullptr;
-
-    const std::wstring nsKey =
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
-    const std::wstring clsidKey = L"Software\\Classes\\CLSID\\" + clsid;
-    const std::wstring wowClsidKey = L"Software\\Classes\\WOW6432Node\\CLSID\\" + clsid;
-    RegDeleteTreeW(HKEY_CURRENT_USER, nsKey.c_str());
-
-    HKEY hideKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
-                      0, KEY_SET_VALUE, &hideKey) == ERROR_SUCCESS) {
-        RegDeleteValueW(hideKey, clsid.c_str());
-        RegCloseKey(hideKey);
-    }
-    RegDeleteTreeW(HKEY_CURRENT_USER, clsidKey.c_str());
-    RegDeleteTreeW(HKEY_CURRENT_USER, wowClsidKey.c_str());
-
-    if (notifyShell) {
-        if (itemPidl) {
-            SHChangeNotify(SHCNE_RMDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
-            CoTaskMemFree(itemPidl);
-        }
-        const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
-        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSH, rootPath, nullptr);
-        notifyShellKnownFolder(FOLDERID_ComputerFolder);
-        notifyShellKnownFolder(FOLDERID_Desktop);
-    } else if (itemPidl) {
-        CoTaskMemFree(itemPidl);
-    }
+    removeExplorerDriveEntry(clsid);
+    const wchar_t rootPath[] = {static_cast<wchar_t>(letter), L':', L'\\', L'\0'};
+    SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSH, rootPath, nullptr);
+    notifyShellKnownFolder(FOLDERID_ComputerFolder);
+    notifyShellKnownFolder(FOLDERID_Desktop);
 }
 
 #ifdef DEZED_WINFSP
@@ -1131,20 +1140,8 @@ void cleanupStaleExplorerDriveEntries() {
     bool removedAny = false;
     for (const char letter : {'X', 'Y', 'Z'}) {
         if ((logicalDrives & (1u << (letter - 'A'))) == 0) {
-            const std::wstring clsid = explorerDriveClsid(letter);
-            const std::wstring nsKey =
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\" + clsid;
-            HKEY probe = nullptr;
-            if (RegOpenKeyExW(HKEY_CURRENT_USER, nsKey.c_str(), 0, KEY_READ, &probe) == ERROR_SUCCESS) {
-                RegCloseKey(probe);
-                PIDLIST_ABSOLUTE itemPidl = parseExplorerClsidPidl(clsid);
-                unregisterExplorerDriveEntry(letter, false);
-                if (itemPidl) {
-                    SHChangeNotify(SHCNE_RMDIR, SHCNF_IDLIST | SHCNF_FLUSH, itemPidl, nullptr);
-                    CoTaskMemFree(itemPidl);
-                }
-                removedAny = true;
-            }
+            removedAny |= removeExplorerDriveEntry(explorerDriveClsid(letter));
+            removedAny |= removeExplorerDriveEntry(explorerDriveClsid(letter, true));
         }
     }
     if (removedAny) {
@@ -1282,7 +1279,7 @@ int runWinFspMount(zc_zone_handle zone, const WinFspMountOptions& options, std::
     }
     pStop(fs);
     pDelete(fs);
-    unregisterExplorerDriveEntry(mountedLetter, true);
+    unregisterExplorerDriveEntry(mountedLetter);
     FreeLibrary(dll);
     return 0;
 #endif

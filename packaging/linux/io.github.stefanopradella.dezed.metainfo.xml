@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.stefanopradella.dezed</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>dezed</name>
+  <summary>Extract PRIM'X archives and mount ZoneCentral volumes</summary>
+  <developer id="io.github.stefanopradella">
+    <name>dezed contributors</name>
+  </developer>
+  <description>
+    <p>dezed provides command-line tools for PRIM'X archives and ZoneCentral volumes. Its desktop daemon prompts for a password and mounts supported USB volumes.</p>
+  </description>
+  <url type="homepage">https://github.com/stefanopradella/dezed</url>
+  <icon type="stock">io.github.stefanopradella.dezed</icon>
+  <provides>
+    <binary>dezed</binary>
+  </provides>
+</component>

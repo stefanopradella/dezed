@@ -33,6 +33,8 @@ VIAddVersionKey "ProductVersion" "${DEZED_VERSION}"
 VIAddVersionKey "LegalCopyright" "Stefano Pradella"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "dezed.ico"
+!define MUI_UNICON "dezed.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
 !insertmacro MUI_PAGE_COMPONENTS
@@ -42,13 +44,19 @@ VIAddVersionKey "LegalCopyright" "Stefano Pradella"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-!define DEZED_EXPLORER_CLSID_X "{7D4E8C10-5A3B-4E21-9F60-000000000058}"
-!define DEZED_EXPLORER_CLSID_Y "{7D4E8C10-5A3B-4E21-9F60-000000000059}"
-!define DEZED_EXPLORER_CLSID_Z "{7D4E8C10-5A3B-4E21-9F60-00000000005A}"
+!define DEZED_EXPLORER_CLSID_X "{7D4E8C10-5A3B-4E21-9F61-000000000058}"
+!define DEZED_EXPLORER_CLSID_Y "{7D4E8C10-5A3B-4E21-9F61-000000000059}"
+!define DEZED_EXPLORER_CLSID_Z "{7D4E8C10-5A3B-4E21-9F61-00000000005A}"
+!define DEZED_EXPLORER_LEGACY_CLSID_X "{7D4E8C10-5A3B-4E21-9F60-000000000058}"
+!define DEZED_EXPLORER_LEGACY_CLSID_Y "{7D4E8C10-5A3B-4E21-9F60-000000000059}"
+!define DEZED_EXPLORER_LEGACY_CLSID_Z "{7D4E8C10-5A3B-4E21-9F60-00000000005A}"
 
 !macro CleanExplorerDriveEntry CLSID
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\${CLSID}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" "${CLSID}"
+  SetRegView 64
+  DeleteRegKey HKCU "Software\Classes\CLSID\${CLSID}"
+  SetRegView 32
   DeleteRegKey HKCU "Software\Classes\CLSID\${CLSID}"
 !macroend
 
@@ -56,6 +64,9 @@ VIAddVersionKey "LegalCopyright" "Stefano Pradella"
   !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_X}"
   !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_Y}"
   !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_CLSID_Z}"
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_LEGACY_CLSID_X}"
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_LEGACY_CLSID_Y}"
+  !insertmacro CleanExplorerDriveEntry "${DEZED_EXPLORER_LEGACY_CLSID_Z}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
@@ -94,7 +105,6 @@ VIAddVersionKey "LegalCopyright" "Stefano Pradella"
     nsExec::ExecToStack 'taskkill /F /IM dezed-daemon.exe /IM dezed.exe'
     Pop $0
     Pop $1
-    !insertmacro CleanAllExplorerDriveEntries
     Sleep 600
 
     !insertmacro CheckDezedRunning $2
@@ -105,71 +115,6 @@ VIAddVersionKey "LegalCopyright" "Stefano Pradella"
     ${EndIf}
   ${EndIf}
 !macroend
-
-; Read user PATH without disturbing unrelated entries.
-Function AddToUserPath
-  ReadRegStr $0 HKCU "Environment" "Path"
-  ${If} $0 == ""
-    StrCpy $1 "$INSTDIR"
-  ${Else}
-    StrCpy $1 "$0;$INSTDIR"
-  ${EndIf}
-  ; Avoid duplicating an existing entry.
-  Push "$0"
-  Push "$INSTDIR"
-  Call CheckPathContains
-  Pop $2
-  ${If} $2 == "0"
-    WriteRegExpandStr HKCU "Environment" "Path" "$1"
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
-  ${EndIf}
-FunctionEnd
-
-Function CheckPathContains
-  Exch $R0 ; needle
-  Exch
-  Exch $R1 ; haystack
-  Push $R2
-  StrCpy $R2 0
-  StrCpy $R1 ";$R1;"
-  StrCpy $R0 ";$R0;"
-  Push "$R1"
-  Push "$R0"
-  Call StrStr
-  Pop $R2
-  ${If} $R2 != ""
-    StrCpy $R0 "1"
-  ${Else}
-    StrCpy $R0 "0"
-  ${EndIf}
-  Pop $R2
-  Pop $R1
-  Exch $R0
-FunctionEnd
-
-Function StrStr
-  Exch $R1 ; st=haystack,old$R1, $R1=needle
-  Exch
-  Exch $R2 ; st=old$R2,old$R1, $R2=haystack
-  Push $R3
-  Push $R4
-  Push $R5
-  StrLen $R3 $R1
-  StrCpy $R4 0
-  loop:
-    StrCpy $R5 $R2 $R3 $R4
-    StrCmp $R5 $R1 done
-    StrCmp $R5 "" done
-    IntOp $R4 $R4 + 1
-    Goto loop
-  done:
-  StrCpy $R1 $R2 "" $R4
-  Pop $R5
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Exch $R1
-FunctionEnd
 
 Function .onInit
   ; Explicit WinFsp runtime check (CLI installs and runs without WinFsp).
@@ -186,12 +131,15 @@ FunctionEnd
 Section "dezed" SecMain
   SectionIn RO
   !insertmacro PromptCloseDezed "copying the new files"
+  !insertmacro CleanAllExplorerDriveEntries
 
   SetOutPath "$INSTDIR"
   File "${DEZED_EXE}"
   File "${DEZED_DAEMON_EXE}"
   File "..\..\LICENSE"
   File "..\..\README.md"
+  File "..\..\THIRD_PARTY_NOTICES.txt"
+  File "THIRD_PARTY_TOOLCHAIN.txt"
 
   WriteRegStr HKCU "Software\dezed" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\dezed" "Version" "${DEZED_VERSION}"
@@ -201,9 +149,16 @@ Section "dezed" SecMain
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "DisplayVersion" "${DEZED_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "Publisher" "Stefano Pradella"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "DisplayIcon" '"$INSTDIR\dezed.exe",0'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 
-  Call AddToUserPath
+  ClearErrors
+  ExecWait '"$INSTDIR\dezed-daemon.exe" --add-to-path "$INSTDIR"' $0
+  IfErrors 0 +2
+    StrCpy $0 "1"
+  ${If} $0 != "0"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Could not add dezed to your user PATH."
+  ${EndIf}
 
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
 SectionEnd
@@ -224,6 +179,15 @@ SectionEnd
 Section "Uninstall"
   !insertmacro PromptCloseDezed "uninstalling dezed"
 
+  ClearErrors
+  ExecWait '"$INSTDIR\dezed-daemon.exe" --remove-from-path "$INSTDIR"' $0
+  IfErrors 0 +2
+    StrCpy $0 "1"
+  ${If} $0 != "0"
+    MessageBox MB_ICONSTOP|MB_OK "Could not remove dezed from your user PATH. Uninstall cancelled; please retry."
+    Abort
+  ${EndIf}
+
   ; Remove startup entry, Explorer sidebar entries, and uninstall metadata; preserve user config & shared WinFsp drivers.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dezed"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\dezed"
@@ -240,6 +204,8 @@ Section "Uninstall"
   Delete "$INSTDIR\dezed.exe"
   Delete "$INSTDIR\dezed-daemon.exe"
   Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_NOTICES.txt"
+  Delete "$INSTDIR\THIRD_PARTY_TOOLCHAIN.txt"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

@@ -24,8 +24,11 @@ if ($Uninstall) {
 
 cmake -S . -B build/win-source -DCMAKE_BUILD_TYPE=Release `
     -DDEZED_DAEMON=ON -DDEZED_WINFSP_DIR="$WinFspDir" -DBUILD_TESTING=OFF
+if ($LASTEXITCODE -ne 0) { throw "Build or packaging command failed (exit $LASTEXITCODE)." }
 cmake --build build/win-source --config Release --parallel
+if ($LASTEXITCODE -ne 0) { throw "Build or packaging command failed (exit $LASTEXITCODE)." }
 cmake --install build/win-source --config Release --prefix "$Prefix"
+if ($LASTEXITCODE -ne 0) { throw "Build or packaging command failed (exit $LASTEXITCODE)." }
 
 $binDir = Join-Path $Prefix "bin"
 $currentPath = (Get-ItemProperty -Path $envKey -Name "Path" -ErrorAction SilentlyContinue).Path
@@ -35,8 +38,8 @@ if ($parts -notcontains $binDir) {
 }
 
 if ($EnableStartup) {
-    $exe = Join-Path $binDir "dezed.exe"
-    Set-ItemProperty -Path $runKey -Name "dezed" -Value "`"$exe`" --run-daemon"
+    $exe = Join-Path $binDir "dezed-daemon.exe"
+    Set-ItemProperty -Path $runKey -Name "dezed" -Value "`"$exe`""
 }
 
 Write-Host "Installed dezed to $Prefix. Open a new shell to use 'dezed'."

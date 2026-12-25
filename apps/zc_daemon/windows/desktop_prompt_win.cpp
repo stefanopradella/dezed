@@ -15,6 +15,7 @@ namespace {
 constexpr UINT kMsgCancelDialog = WM_APP + 1;
 constexpr int kCtrlLabel = 1001;
 constexpr int kCtrlEdit = 1002;
+constexpr int kCtrlIcon = 1004;
 
 struct DialogContext {
     const PromptRequest* request = nullptr;
@@ -79,12 +80,12 @@ void appendItem(std::vector<BYTE>& buf, DWORD style, short x, short y, short cx,
 
 std::vector<BYTE> buildDialogTemplate(const std::wstring& title, const std::wstring& label) {
     std::vector<BYTE> buf;
-    appendDword(buf, DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_SETFONT);
+    appendDword(buf, DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_SETFONT);
     appendDword(buf, 0);
-    appendWord(buf, 5); // item count
+    appendWord(buf, 6); // item count
     appendWord(buf, 0);
     appendWord(buf, 0);
-    appendWord(buf, 260);
+    appendWord(buf, 290);
     appendWord(buf, 112);
     appendWord(buf, 0); // menu
     appendWord(buf, 0); // class
@@ -92,11 +93,12 @@ std::vector<BYTE> buildDialogTemplate(const std::wstring& title, const std::wstr
     appendWord(buf, 9); // font size
     appendWideString(buf, L"Segoe UI");
 
-    appendItem(buf, SS_LEFT, 14, 12, 232, 30, kCtrlLabel, 0x0082, label.c_str());
-    appendItem(buf, SS_LEFT, 14, 46, 232, 10, 1003, 0x0082, L"Password");
-    appendItem(buf, ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 14, 58, 232, 16, kCtrlEdit, 0x0081, L"");
-    appendItem(buf, BS_DEFPUSHBUTTON | WS_TABSTOP, 130, 88, 56, 16, IDOK, 0x0080, L"Unlock");
-    appendItem(buf, BS_PUSHBUTTON | WS_TABSTOP, 190, 88, 56, 16, IDCANCEL, 0x0080, L"Cancel");
+    appendItem(buf, SS_ICON | SS_CENTERIMAGE, 14, 12, 24, 30, kCtrlIcon, 0x0082, L"");
+    appendItem(buf, SS_LEFT, 44, 12, 232, 30, kCtrlLabel, 0x0082, label.c_str());
+    appendItem(buf, SS_LEFT, 14, 46, 262, 10, 1003, 0x0082, L"Password");
+    appendItem(buf, ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 14, 58, 262, 16, kCtrlEdit, 0x0081, L"");
+    appendItem(buf, BS_DEFPUSHBUTTON | WS_TABSTOP, 160, 88, 56, 16, IDOK, 0x0080, L"Unlock");
+    appendItem(buf, BS_PUSHBUTTON | WS_TABSTOP, 220, 88, 56, 16, IDCANCEL, 0x0080, L"Cancel");
     return buf;
 }
 
@@ -114,6 +116,11 @@ INT_PTR CALLBACK dialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ctx->status = PromptStatus::cancelled;
             EndDialog(hwnd, IDCANCEL);
             return TRUE;
+        }
+        if (const HICON icon = LoadIconW(GetModuleHandleW(nullptr), L"DEZED_APP_ICON")) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+            SendDlgItemMessageW(hwnd, kCtrlIcon, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
         }
         SetFocus(GetDlgItem(hwnd, kCtrlEdit));
         return FALSE;
