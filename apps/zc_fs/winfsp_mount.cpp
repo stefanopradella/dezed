@@ -18,7 +18,19 @@
 #include <vector>
 
 #ifdef DEZED_WINFSP
+#if defined(__MINGW32__) && defined(_ReadWriteBarrier)
+// WinFsp declares this intrinsic as a function; newer MinGW defines a macro.
+#pragma push_macro("_ReadWriteBarrier")
+#undef _ReadWriteBarrier
+inline void dezedWinFspReadWriteBarrier() { __asm__ __volatile__("" ::: "memory"); }
+#define _ReadWriteBarrier dezedWinFspReadWriteBarrier
+#define DEZED_RESTORE_READ_WRITE_BARRIER
+#endif
 #include <winfsp/winfsp.h>
+#ifdef DEZED_RESTORE_READ_WRITE_BARRIER
+#pragma pop_macro("_ReadWriteBarrier")
+#undef DEZED_RESTORE_READ_WRITE_BARRIER
+#endif
 #endif
 
 namespace dezed::fs {

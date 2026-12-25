@@ -5,9 +5,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-cmake -S . -B $BuildDir -DCMAKE_BUILD_TYPE=Release `
+cmake --fresh -S . -B $BuildDir -DCMAKE_BUILD_TYPE=Release `
     -DDEZED_DAEMON=ON -DDEZED_WINFSP_DIR="$WinFspDir" -DBUILD_TESTING=OFF
-cmake --build $BuildDir --config Release --parallel
+cmake --build $BuildDir --config Release --clean-first --parallel
 
 $exe = Join-Path $BuildDir "Release\dezed.exe"
 if (-not (Test-Path $exe)) {

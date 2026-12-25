@@ -207,12 +207,16 @@ The only supported key is `ttl` (duration string such as `"10s"`, `"15m"`, `"1h"
 
 ## Installation and packaging
 
+### Build packages on Linux
+
+Run `sh scripts/linux/package.sh` for Ubuntu or `sh scripts/windows/package.sh` for Windows. Each configures and builds before creating its package in `dist`. Install CMake 3.24 or newer, Go and the platform build dependencies; Windows cross-compilation also needs MinGW-w64, NSIS and WinFsp SDK headers. Set `WINFSP_DIR` to the SDK root if it is not `build/winfsp-deps`. Linux additionally needs FUSE and GIO development packages. Run these commands from the repository root and use the same repository copy for building and installing.
+
 ### Ubuntu `.deb` package
 
 ```sh
 sudo apt install build-essential cmake pkg-config fuse3 libfuse3-dev libglib2.0-dev zenity
-./packaging/linux/build-deb.sh
-./packaging/linux/test-deb.sh dist/dezed_1.1.0_amd64.deb
+sh scripts/linux/package.sh
+sh scripts/linux/test-deb.sh dist/dezed_1.1.0_amd64.deb
 sudo apt install ./dist/dezed_1.1.0_amd64.deb
 ```
 
@@ -225,10 +229,10 @@ systemctl --user restart dezed-daemon.service
 
 ### Windows `.exe` installer
 
-Build on Windows with WinFsp and NSIS installed (or cross-compile `dezed.exe` and package with `packaging/windows/build-installer.sh` where `makensis` is available):
+Build on Windows with WinFsp and NSIS installed (or cross-compile `dezed.exe` and package with `scripts/windows/package.sh` where `makensis` is available):
 
 ```powershell
-.\packaging\windows\build-installer.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp"
+.\scripts\windows\build-installer.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp"
 ```
 
 The installer checks for the WinFsp runtime (the CLI works without WinFsp), appends the install directory to the user `PATH` without disturbing unrelated entries, presents an opt-in dialog for starting `dezed-daemon.exe` at sign-in without a terminal window, and preserves `%USERPROFILE%\.config\dezed\config.json` and shared WinFsp drivers on uninstall. Both `dezed.exe` and `dezed-daemon.exe` must be included when packaging a cross-compiled build. To start the daemon manually without a terminal, run `dezed-daemon.exe`.
@@ -258,13 +262,13 @@ systemctl --user daemon-reload
 #### Windows (PowerShell)
 
 ```powershell
-.\packaging\windows\install-from-source.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp" -EnableStartup
+.\scripts\windows\install-from-source.ps1 -WinFspDir "C:\Program Files (x86)\WinFsp" -EnableStartup
 ```
 
 To uninstall:
 
 ```powershell
-.\packaging\windows\install-from-source.ps1 -Uninstall
+.\scripts\windows\install-from-source.ps1 -Uninstall
 ```
 
 ## Clean-room implementation

@@ -15,10 +15,10 @@ stage_dir=$(mktemp -d "${TMPDIR:-/tmp}/dezed-deb-stage.XXXXXX")
 chmod 0755 "$stage_dir"
 trap 'rm -rf "$stage_dir"' EXIT
 
-cmake -S "$repo_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+cmake --fresh -S "$repo_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DDEZED_FUSE=ON -DDEZED_DAEMON=ON -DBUILD_TESTING=OFF
-cmake --build "$build_dir" --parallel
+cmake --build "$build_dir" --clean-first --parallel
 DESTDIR="$stage_dir" cmake --install "$build_dir"
 
 mkdir -p "$stage_dir/DEBIAN" "$out_dir"
