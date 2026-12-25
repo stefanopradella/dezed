@@ -6,7 +6,7 @@
   <name>dezed</name>
   <summary>Extract PRIM'X archives and mount ZoneCentral volumes</summary>
   <developer id="io.github.stefanopradella">
-    <name>dezed contributors</name>
+    <name>Stefano Pradella</name>
   </developer>
   <description>
     <p>dezed provides command-line tools for PRIM'X archives and ZoneCentral volumes. Its desktop daemon prompts for a password and mounts supported USB volumes.</p>

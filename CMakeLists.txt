@@ -186,6 +186,8 @@ if(UNIX AND NOT APPLE AND DEZED_DAEMON)
     set(dezed_app_id io.github.stefanopradella.dezed)
     install(FILES "packaging/linux/${dezed_app_id}.png"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps")
+    install(FILES "packaging/linux/${dezed_app_id}.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/pixmaps" RENAME dezed.png)
     install(FILES "packaging/linux/${dezed_app_id}.metainfo.xml"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo")
 endif()

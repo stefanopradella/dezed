@@ -28,7 +28,7 @@ Version: ${version}
 Section: utils
 Priority: optional
 Architecture: ${arch}
-Maintainer: dezed contributors
+Maintainer: Stefano Pradella <stefano.pradella.97@gmail.com>
 Depends: libc6, libstdc++6, libgcc-s1, fuse3 (>= 3.2), libfuse3-4 | libfuse3-3, libglib2.0-0t64 | libglib2.0-0, zenity | kdialog
 Description: ZoneCentral and PRIM'X .zed CLI tool and USB auto-mount daemon
  Extracts PRIM'X .zed archives and mounts encrypted ZoneCentral folders
