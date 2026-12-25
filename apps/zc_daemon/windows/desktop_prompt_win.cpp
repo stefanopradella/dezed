@@ -81,21 +81,22 @@ std::vector<BYTE> buildDialogTemplate(const std::wstring& title, const std::wstr
     std::vector<BYTE> buf;
     appendDword(buf, DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_SETFONT);
     appendDword(buf, 0);
-    appendWord(buf, 4); // item count
+    appendWord(buf, 5); // item count
     appendWord(buf, 0);
     appendWord(buf, 0);
-    appendWord(buf, 220);
-    appendWord(buf, 86);
+    appendWord(buf, 260);
+    appendWord(buf, 112);
     appendWord(buf, 0); // menu
     appendWord(buf, 0); // class
     appendWideString(buf, title.c_str());
     appendWord(buf, 9); // font size
     appendWideString(buf, L"Segoe UI");
 
-    appendItem(buf, SS_LEFT, 10, 10, 200, 24, kCtrlLabel, 0x0082, label.c_str());
-    appendItem(buf, ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 10, 38, 200, 14, kCtrlEdit, 0x0081, L"");
-    appendItem(buf, BS_DEFPUSHBUTTON | WS_TABSTOP, 106, 60, 50, 14, IDOK, 0x0080, L"Unlock");
-    appendItem(buf, BS_PUSHBUTTON | WS_TABSTOP, 160, 60, 50, 14, IDCANCEL, 0x0080, L"Cancel");
+    appendItem(buf, SS_LEFT, 14, 12, 232, 30, kCtrlLabel, 0x0082, label.c_str());
+    appendItem(buf, SS_LEFT, 14, 46, 232, 10, 1003, 0x0082, L"Password");
+    appendItem(buf, ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 14, 58, 232, 16, kCtrlEdit, 0x0081, L"");
+    appendItem(buf, BS_DEFPUSHBUTTON | WS_TABSTOP, 130, 88, 56, 16, IDOK, 0x0080, L"Unlock");
+    appendItem(buf, BS_PUSHBUTTON | WS_TABSTOP, 190, 88, 56, 16, IDCANCEL, 0x0080, L"Cancel");
     return buf;
 }
 
